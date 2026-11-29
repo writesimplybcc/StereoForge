@@ -535,14 +535,14 @@ class MuxerEngine:
                         temp_audio_files.append(temp_file)
                         a_str = str(temp_file).replace("\\", "/")
                         meta_lines.append(f'A_EAC3, "{a_str}"{lang_param}')
-                    elif codec in ("flac", "pcm_s16le", "pcm_s24le", "pcm_s32le", "wav", "alac") and self.is_subwoofa_available():
+                    elif codec in ("flac", "pcm_s16le", "pcm_s24le", "pcm_s32le", "wav", "alac") and self.is_subwoofa_available() and lossless_audio_format.lower() not in ("lpcm", "passthrough", "copy", "raw"):
                         is_thd = (lossless_audio_format.lower() in ("truehd", "thd"))
                         target_stream = "truehd" if is_thd else "dtshd-ma"
                         ext = ".thd" if is_thd else ".dtshd"
                         ts_tag = "A_TRUE-HD" if is_thd else "A_DTS"
                         codec_label = "Dolby TrueHD" if is_thd else "DTS-HD Master Audio"
 
-                        print(f"[StereoForge] Encoding lossless {codec_label} (track {a_idx}) via Subwoofa...")
+                        print(f"[StereoForge] Encoding uncompressed audio (track {a_idx}) to lossless {codec_label} via Subwoofa...")
                         temp_out_audio = output_dir_or_iso.parent / f"temp_tsmuxer_audio_{a_idx}{ext}"
                         channels = a_info.get("channels", 2)
                         sr = a_info.get("sample_rate")
@@ -562,24 +562,27 @@ class MuxerEngine:
                             a_str = str(temp_out_audio).replace("\\", "/")
                             meta_lines.append(f'{ts_tag}, "{a_str}"{lang_param}')
                         else:
-                            print(f"[StereoForge] Subwoofa error: {err_msg}. Falling back to Blu-ray standard LPCM...")
+                            print(f"[StereoForge] Subwoofa error: {err_msg}. Falling back to Blu-ray standard LPCM passthrough...")
                             temp_file = output_dir_or_iso.parent / f"temp_tsmuxer_audio_{a_idx}.wav"
                             sr_int = int(sr) if sr else 48000
                             ar_args = ["-ar", "48000"] if sr_int not in (48000, 96000, 192000) else []
+                            pcm_fmt = "pcm_s24le" if ("24" in codec or a_info.get("bits_per_sample") == 24) else "pcm_s16le"
                             subprocess.run(
-                                ["ffmpeg", "-y", "-i", str(audio_source_path), "-map", f"0:a:{a_idx}", "-c:a", "pcm_s16le"] + ar_args + [str(temp_file)],
+                                ["ffmpeg", "-y", "-i", str(audio_source_path), "-map", f"0:a:{a_idx}", "-c:a", pcm_fmt] + ar_args + [str(temp_file)],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
                             )
                             temp_audio_files.append(temp_file)
                             a_str = str(temp_file).replace("\\", "/")
                             meta_lines.append(f'A_LPCM, "{a_str}"{lang_param}')
                     elif codec in ("flac", "pcm_s16le", "pcm_s24le", "pcm_bluray", "pcm_s32le", "wav", "alac"):
+                        print(f"[StereoForge] Passing through uncompressed LPCM audio (track {a_idx}) as Blu-ray standard LPCM...")
                         temp_file = output_dir_or_iso.parent / f"temp_tsmuxer_audio_{a_idx}.wav"
                         # Blu-ray LPCM standard strictly requires 48kHz, 96kHz, or 192kHz sample rates
                         sr = a_info.get("sample_rate")
                         ar_args = ["-ar", "48000"] if (not sr or int(sr) not in (48000, 96000, 192000)) else []
+                        pcm_fmt = "pcm_s24le" if ("24" in codec or a_info.get("bits_per_sample") == 24) else "pcm_s16le"
                         subprocess.run(
-                            ["ffmpeg", "-y", "-i", str(audio_source_path), "-map", f"0:a:{a_idx}", "-c:a", "pcm_s16le"] + ar_args + [str(temp_file)],
+                            ["ffmpeg", "-y", "-i", str(audio_source_path), "-map", f"0:a:{a_idx}", "-c:a", pcm_fmt] + ar_args + [str(temp_file)],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
                         )
                         temp_audio_files.append(temp_file)

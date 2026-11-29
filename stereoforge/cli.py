@@ -117,9 +117,9 @@ def main():
     parser.add_argument("--title", type=str, help="Optional container title metadata")
     parser.add_argument(
         "--lossless-audio",
-        choices=["dtshd-ma", "truehd"],
+        choices=["dtshd-ma", "truehd", "lpcm", "passthrough"],
         default="dtshd-ma",
-        help="Lossless audio codec when authoring Blu-ray / ISO with Subwoofa (default: dtshd-ma)"
+        help="Audio handling for uncompressed LPCM / WAV tracks when authoring Blu-ray / ISO: 'dtshd-ma' (encode via Subwoofa), 'truehd' (encode via Subwoofa), or 'lpcm' / 'passthrough' (keep uncompressed Blu-ray LPCM). Encoded bitstreams (AC-3, DTS, TrueHD) always pass through bit-perfect. (default: dtshd-ma)"
     )
     parser.add_argument("--strict-bluray", action="store_true", help="Enforce physical Blu-ray VBV buffer limits (max 40 Mbps)")
     parser.add_argument("--dry-run", action="store_true", help="Probe and display planned encode jobs without executing")

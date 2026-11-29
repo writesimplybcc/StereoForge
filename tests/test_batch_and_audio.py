@@ -212,6 +212,62 @@ def test_subwoofa_dtshd_and_subtitle_meta():
         assert "font-name=" in meta
 
 
+def test_lpcm_audio_passthrough_selection():
+    """Verify that user-selected LPCM passthrough preserves raw Blu-ray LPCM without Subwoofa encoding."""
+    from stereoforge.pipeline.muxer import MuxerEngine
+    from unittest.mock import patch, MagicMock
+
+    muxer = MuxerEngine()
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        base_video = tmp_path / "base.264"
+        dep_mvc = tmp_path / "dep.mvc"
+        out_iso = tmp_path / "output.iso"
+        base_video.write_bytes(b"\x00\x00\x00\x01\x67")
+        dep_mvc.write_bytes(b"\x00\x00\x00\x01\x20")
+
+        # Multichannel 5.1 24-bit LPCM source stream
+        audio_streams = [
+            {"audio_index": 0, "codec": "pcm_s24le", "channels": 6, "sample_rate": 48000, "language": "eng"}
+        ]
+
+        saved_meta_content = []
+        captured_cmds = []
+
+        def mock_subprocess_run(cmd, *args, **kwargs):
+            captured_cmds.append(cmd)
+            if any(str(a).endswith(".meta") for a in cmd):
+                meta_p = next(Path(a) for a in cmd if str(a).endswith(".meta"))
+                saved_meta_content.append(meta_p.read_text(encoding="utf-8"))
+            return MagicMock(returncode=0)
+
+        with patch("subprocess.run", side_effect=mock_subprocess_run):
+            with patch.object(muxer, "is_tsmuxer_available", return_value=True):
+                with patch.object(muxer, "is_subwoofa_available", return_value=True):
+                    # Request pure LPCM passthrough
+                    success = muxer.mux_3d_bluray(
+                        base_video_path=base_video,
+                        dependent_mvc_path=dep_mvc,
+                        output_dir_or_iso=out_iso,
+                        audio_source_path=base_video,
+                        audio_streams=audio_streams,
+                        subtitle_streams=[],
+                        fps="23.976",
+                        lossless_audio_format="lpcm"
+                    )
+
+        assert success is True
+        assert len(saved_meta_content) == 1
+        meta = saved_meta_content[0]
+
+        # Must generate standard Blu-ray A_LPCM without Subwoofa DTS-HD MA encoding
+        assert "A_LPCM" in meta
+        assert ".wav" in meta
+        assert "A_DTS" not in meta
+        assert not any("subwoofa" in str(c[0]).lower() for c in captured_cmds)
+
+
 def test_hdr_and_deinterlace_filter_chains():
     from stereoforge.pipeline.ingest import MediaProfile, StereoFormat, IngestionEngine
 

@@ -649,14 +649,22 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         out_layout.addLayout(chap_row)
 
         audio_row = QHBoxLayout()
-        audio_row.addWidget(QLabel("Lossless Audio:"))
+        audio_lbl = QLabel("LPCM Track Handling:")
+        audio_lbl.setToolTip("Select whether uncompressed LPCM / WAV tracks are passed through bit-perfect or encoded into lossless DTS-HD MA / TrueHD.")
+        audio_row.addWidget(audio_lbl)
         self.lossless_audio_combo = QComboBox()
         self.lossless_audio_combo.addItems([
-            "DTS-HD Master Audio (Recommended for 3D Blu-ray)",
-            "Dolby TrueHD (Generic Bitstream)"
+            "Passthrough LPCM (Keep as Uncompressed Blu-ray LPCM)",
+            "Encode to DTS-HD Master Audio (Subwoofa — Recommended for 3D BD)",
+            "Encode to Dolby TrueHD (Subwoofa)"
         ])
+        self.lossless_audio_combo.setCurrentIndex(1)
         audio_row.addWidget(self.lossless_audio_combo, stretch=1)
         out_layout.addLayout(audio_row)
+
+        audio_hint_lbl = QLabel("ℹ️ Encoded bitstreams (AC-3, DTS, TrueHD, DTS-HD MA) always pass through bit-perfect without re-encoding.")
+        audio_hint_lbl.setStyleSheet("color: #718096; font-size: 11px; font-style: italic; margin-left: 2px;")
+        out_layout.addWidget(audio_hint_lbl)
 
         left_layout.addWidget(output_box)
         left_layout.addStretch()
@@ -1354,6 +1362,20 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
 
                     if profile.fps and not (23.97 <= profile.fps <= 24.01):
                         self.log(f"ℹ️ Framerate Note: Input is {profile.fps:.2f} fps. For physical 3D Blu-ray video discs on standalone players, 1080p @ 23.976 fps is strictly required. For VLC4MVC, Android, and network streaming, {profile.fps:.2f} fps will play normally.")
+
+                    if profile.audio_streams:
+                        for a in profile.audio_streams:
+                            c = str(a.get("codec", "")).lower()
+                            ch = a.get("channels", 2)
+                            lang = a.get("language", "und")
+                            idx = a.get("audio_index", 0)
+                            if c in ("ac3", "dts", "dts-hd", "dtshd", "truehd", "eac3"):
+                                action = "Direct Bitstream Passthrough"
+                            elif c in ("flac", "pcm_s16le", "pcm_s24le", "pcm_s32le", "wav", "alac"):
+                                action = "LPCM Input (User-selectable: Passthrough or DTS-HD MA/TrueHD encode)"
+                            else:
+                                action = "Transcode to AC-3 640k (Blu-ray requirement)"
+                            self.log(f"   🔊 Audio Track {idx}: {c.upper()} ({ch}ch, {lang}) ➔ {action}")
                 except Exception:
                     pass
 
@@ -1503,7 +1525,13 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         else:
             chap_interval = None
 
-        selected_lossless = "truehd" if self.lossless_audio_combo.currentIndex() == 1 else "dtshd-ma"
+        audio_opt_idx = self.lossless_audio_combo.currentIndex()
+        if audio_opt_idx == 0:
+            selected_lossless = "lpcm"
+        elif audio_opt_idx == 2:
+            selected_lossless = "truehd"
+        else:
+            selected_lossless = "dtshd-ma"
 
         job = EncodeJob(
             input_file=self.input_file,
