@@ -614,8 +614,11 @@ def test_batch_queue_per_item_customization_and_selection():
     app = QApplication.instance() or QApplication([])
     gui = StereoForgeWindow()
 
-    # 1. Verify Auto-Fix Inverted Eyes is disabled by default in batch tab
-    assert gui.batch_auto_fix_cb.isChecked() is False
+    # 1. Verify batch toolbar is streamlined with Suffix control and no redundant menus
+    assert gui.batch_suffix_edit.text() == "_3D"
+    assert not hasattr(gui, "batch_fmt_combo")
+    assert not hasattr(gui, "batch_eng_combo")
+    assert not hasattr(gui, "batch_bitrate_combo")
 
     # 2. Add two jobs to batch queue
     job1 = EncodeJob(
@@ -681,8 +684,7 @@ def test_batch_queue_per_item_customization_and_selection():
     assert job2.target_bitrate_mbps == 23
     assert job2.lossless_audio_format == "truehd"
 
-    # 7. Changing top bar defaults does NOT overwrite user-customized jobs
-    gui.batch_bitrate_combo.setCurrentIndex(3)  # 40 Mbps
+    # 7. Test backward compatibility of on_batch_settings_changed
     gui.on_batch_settings_changed()
     assert job1.target_bitrate_mbps == 20
     assert job2.target_bitrate_mbps == 23
@@ -703,10 +705,10 @@ def test_batch_queue_per_item_customization_and_selection():
     assert gui.sel_bitrate_slider.value() == 23
     assert job2.target_bitrate_mbps == 23
 
-    # 9. Test Reset to Batch Defaults
+    # 9. Test Reset to Defaults
     gui.on_selected_job_reset_defaults()
     assert job2._customized is False
-    assert job2.target_bitrate_mbps == 40  # Reverted to top bar default (40 Mbps)
+    assert job2.target_bitrate_mbps == 35  # Reverted to standard default (35 Mbps)
     assert gui.batch_table.item(1, 1).text() == "⏳ Pending"
 
     # 10. Test Custom Output Filename Editing

@@ -1015,40 +1015,6 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         batch_actions_bar.addWidget(self.batch_suffix_edit)
         batch_layout.addLayout(batch_actions_bar)
 
-        # Batch Toolbar - Row 2: Defaults for Newly Added Files
-        batch_defaults_bar = QHBoxLayout()
-        batch_defaults_bar.setSpacing(10)
-
-        fmt_lbl = QLabel("Default Format:")
-        self.batch_fmt_combo = QComboBox()
-        self.batch_fmt_combo.addItems(["3D Matroska (.mkv)", "3D Blu-ray ISO (.iso)"])
-        self.batch_fmt_combo.currentIndexChanged.connect(self.on_batch_settings_changed)
-
-        eng_lbl = QLabel("Default Engine:")
-        self.batch_eng_combo = QComboBox()
-        self.batch_eng_combo.addItems(["True MVC (stereoforge-core)", "GPU Hardware Turbo"])
-        self.batch_eng_combo.currentIndexChanged.connect(self.on_batch_settings_changed)
-
-        bitrate_lbl = QLabel("Default Bitrate:")
-        self.batch_bitrate_combo = QComboBox()
-        self.batch_bitrate_combo.addItems(["20 Mbps (VR)", "23 Mbps (BD-25)", "35 Mbps (Standard)", "40 Mbps (BD-50)"])
-        self.batch_bitrate_combo.setCurrentIndex(2)
-        self.batch_bitrate_combo.currentIndexChanged.connect(self.on_batch_settings_changed)
-
-        self.batch_auto_fix_cb = QCheckBox("Auto-Fix Inverted Eyes (Default)")
-        self.batch_auto_fix_cb.setChecked(False)
-        self.batch_auto_fix_cb.stateChanged.connect(self.on_batch_settings_changed)
-
-        batch_defaults_bar.addWidget(fmt_lbl)
-        batch_defaults_bar.addWidget(self.batch_fmt_combo)
-        batch_defaults_bar.addWidget(eng_lbl)
-        batch_defaults_bar.addWidget(self.batch_eng_combo)
-        batch_defaults_bar.addWidget(bitrate_lbl)
-        batch_defaults_bar.addWidget(self.batch_bitrate_combo)
-        batch_defaults_bar.addWidget(self.batch_auto_fix_cb)
-        batch_defaults_bar.addStretch()
-        batch_layout.addLayout(batch_defaults_bar)
-
         # Table Widget (8 Columns: Detailed Overview & Live Selection)
         self.batch_table = QTableWidget()
         self.batch_table.setColumnCount(8)
@@ -1241,11 +1207,10 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         if not paths:
             return
 
-        output_format = "mkv" if self.batch_fmt_combo.currentIndex() == 0 else "iso"
-        engine_mode = "native_mvc" if self.batch_eng_combo.currentIndex() == 0 else "gpu_turbo"
-        bitrates = [20, 23, 35, 40]
-        bitrate = bitrates[self.batch_bitrate_combo.currentIndex()]
-        auto_fix = self.batch_auto_fix_cb.isChecked()
+        output_format = "mkv"
+        engine_mode = "native_mvc"
+        bitrate = 35
+        auto_fix = False
 
         suffix = self.batch_suffix_edit.text().strip() if hasattr(self, "batch_suffix_edit") else "_3D"
 
@@ -1285,11 +1250,10 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
             return
 
         folder_path = Path(folder)
-        output_format = "mkv" if self.batch_fmt_combo.currentIndex() == 0 else "iso"
-        engine_mode = "native_mvc" if self.batch_eng_combo.currentIndex() == 0 else "gpu_turbo"
-        bitrates = [20, 23, 35, 40]
-        bitrate = bitrates[self.batch_bitrate_combo.currentIndex()]
-        auto_fix = self.batch_auto_fix_cb.isChecked()
+        output_format = "mkv"
+        engine_mode = "native_mvc"
+        bitrate = 35
+        auto_fix = False
         suffix = self.batch_suffix_edit.text().strip() if hasattr(self, "batch_suffix_edit") else "_3D"
         out_dir = folder_path / "StereoForge_Output"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -1330,21 +1294,8 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         self.on_batch_row_selected()
 
     def on_batch_settings_changed(self):
-        output_format = "mkv" if self.batch_fmt_combo.currentIndex() == 0 else "iso"
-        engine_mode = "native_mvc" if self.batch_eng_combo.currentIndex() == 0 else "gpu_turbo"
-        bitrates = [20, 23, 35, 40]
-        bitrate = bitrates[self.batch_bitrate_combo.currentIndex()]
-        auto_fix = self.batch_auto_fix_cb.isChecked()
-
-        for j in self.batch_jobs:
-            if not getattr(j, "_customized", False):
-                j.engine_mode = engine_mode
-                j.target_bitrate_mbps = bitrate
-                j.auto_detect_inverted_eyes = auto_fix
-                j.strict_bluray = (output_format == "iso" or bitrate in (23, 40))
-                j.output_file = j.output_file.with_suffix(f".{output_format}")
-
-        self.refresh_batch_table()
+        """Maintained for backward compatibility."""
+        pass
 
     def format_job_audio_desc(self, job: EncodeJob) -> str:
         """Formats a concise audio summary string for batch table display."""
@@ -1597,11 +1548,10 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         job = self.batch_jobs[idx]
         job._customized = False
 
-        output_format = "mkv" if self.batch_fmt_combo.currentIndex() == 0 else "iso"
-        engine_mode = "native_mvc" if self.batch_eng_combo.currentIndex() == 0 else "gpu_turbo"
-        bitrates = [20, 23, 35, 40]
-        bitrate = bitrates[self.batch_bitrate_combo.currentIndex()]
-        auto_fix = self.batch_auto_fix_cb.isChecked()
+        output_format = "mkv"
+        engine_mode = "native_mvc"
+        bitrate = 35
+        auto_fix = False
         suffix = self.batch_suffix_edit.text().strip() if hasattr(self, "batch_suffix_edit") else "_3D"
 
         out_dir = job.input_file.parent / "StereoForge_Output"
