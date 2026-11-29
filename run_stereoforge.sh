@@ -17,8 +17,10 @@ echo ""
 PYTHON=""
 for candidate in python3 python py; do
     if command -v "$candidate" >/dev/null 2>&1; then
-        PYTHON="$candidate"
-        break
+        if "$candidate" -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>/dev/null; then
+            PYTHON="$candidate"
+            break
+        fi
     fi
 done
 
@@ -27,6 +29,8 @@ if [ -z "$PYTHON" ]; then
     echo "  macOS: brew install python"
     echo "  Ubuntu/Debian: sudo apt install python3 python3-pip"
     echo "  Arch: sudo pacman -S python python-pip"
+    echo ""
+    read -rp "Press Enter to exit..." || true
     exit 1
 fi
 
@@ -58,10 +62,24 @@ fi
 echo "Checking Python dependencies..."
 if ! "$PYTHON" -c "import PySide6, numpy" >/dev/null 2>&1; then
     echo "Installing missing dependencies from requirements.txt..."
-    "$PYTHON" -m pip install -r requirements.txt
+    if ! "$PYTHON" -m pip install -r requirements.txt 2>/dev/null; then
+        "$PYTHON" -m pip install --break-system-packages -r requirements.txt 2>/dev/null || {
+            echo "[WARNING] Automatic pip install failed (externally managed environment)."
+            echo "  Please install via system package manager or create a virtualenv:"
+            echo "    Ubuntu/Debian: sudo apt install python3-pyside6 python3-numpy python3-opencv"
+            echo "    macOS: pip3 install -r requirements.txt"
+        }
+    fi
 fi
 
 # 5. Launch StereoForge GUI
 echo "Launching StereoForge GUI..."
-export PYTHONPATH="$SCRIPT_DIR"
-exec "$PYTHON" -m stereoforge.ui.app
+export PYTHONPATH="$SCRIPT_DIR:${PYTHONPATH:-}"
+"$PYTHON" -m stereoforge.ui.app "$@"
+EXIT_CODE=$?
+
+if [ $EXIT_CODE -ne 0 ]; then
+    echo ""
+    echo "[ERROR] StereoForge exited with error code $EXIT_CODE."
+    read -rp "Press Enter to exit..." || true
+fi

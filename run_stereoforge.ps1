@@ -104,3 +104,8 @@ if (-not (Test-Path "$ScriptDir\tools\tsMuxeR.exe") -or -not (Test-Path "$Script
 Write-Host "Launching StereoForge GUI..." -ForegroundColor Green
 $env:PYTHONPATH = $ScriptDir
 & $PythonExe -m stereoforge.ui.app
+if ($LASTEXITCODE -ne 0) {
+    Write-Host ""
+    Write-Host "[ERROR] StereoForge exited with error code $LASTEXITCODE." -ForegroundColor Red
+    pause
+}

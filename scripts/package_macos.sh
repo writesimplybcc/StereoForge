@@ -21,12 +21,18 @@ mkdir -p "$STAGE_DIR/tools"
 cp -R "$REPO_ROOT/stereoforge" "$STAGE_DIR/"
 find "$STAGE_DIR/stereoforge" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
 
+cp -R "$REPO_ROOT/stereoforge_core" "$STAGE_DIR/"
+find "$STAGE_DIR/stereoforge_core" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+find "$STAGE_DIR/stereoforge_core" -type f \( -name "*.obj" -o -name "*.tlog" -o -name "*.pdb" -o -name "*.iobj" -o -name "*.ipdb" \) -exec rm -f {} + 2>/dev/null || true
+
 # Copy launchers and requirements
 cp "$REPO_ROOT/run_stereoforge.sh" "$STAGE_DIR/"
 chmod +x "$STAGE_DIR/run_stereoforge.sh"
 cp "$REPO_ROOT/requirements.txt" "$STAGE_DIR/"
+cp "$REPO_ROOT/pyproject.toml" "$STAGE_DIR/"
 cp "$REPO_ROOT/README.md" "$STAGE_DIR/"
 cp "$REPO_ROOT/STEREOFORGE_SPECIFICATION.md" "$STAGE_DIR/"
+cp "$REPO_ROOT/LICENSE" "$STAGE_DIR/" 2>/dev/null || true
 
 # Create macOS Quick Start Guide
 cat << 'EOF' > "$STAGE_DIR/README_MACOS.txt"
