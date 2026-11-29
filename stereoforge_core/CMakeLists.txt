@@ -8,10 +8,14 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # Optimization and warning flags
 if(MSVC)
-    add_compile_options(/W4 /O2 /Oi /Ot)
+    add_compile_options(/W4 /O2 /Oi /Ot /openmp)
     add_definitions(-D_CRT_SECURE_NO_WARNINGS)
 else()
     add_compile_options(-Wall -Wextra -O3 -fPIC)
+    find_package(OpenMP)
+    if(OpenMP_C_FOUND)
+        link_libraries(OpenMP::OpenMP_C)
+    endif()
     # Enable AVX2 if available on host x86_64
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
         add_compile_options(-mavx2)

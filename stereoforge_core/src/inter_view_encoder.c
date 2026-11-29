@@ -3,11 +3,34 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#include <emmintrin.h> // SSE2 intrinsics
+#define HAVE_SSE2 1
+#endif
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 static inline uint32_t sad_mb(
     const uint8_t* cur, int cur_stride,
     const uint8_t* ref, int ref_stride,
     int valid_w, int valid_h
 ) {
+#if defined(HAVE_SSE2)
+    if (valid_w == 16) {
+        __m128i acc = _mm_setzero_si128();
+        for (int y = 0; y < valid_h; y++) {
+            __m128i c = _mm_loadu_si128((const __m128i*)(cur + y * cur_stride));
+            __m128i r = _mm_loadu_si128((const __m128i*)(ref + y * ref_stride));
+            acc = _mm_add_epi64(acc, _mm_sad_epu8(c, r));
+        }
+        uint32_t s0 = (uint32_t)_mm_cvtsi128_si32(acc);
+        __m128i hi64 = _mm_shuffle_epi32(acc, _MM_SHUFFLE(1, 0, 3, 2));
+        uint32_t s1 = (uint32_t)_mm_cvtsi128_si32(hi64);
+        return s0 + s1;
+    }
+#endif
     uint32_t sum = 0;
     for (int y = 0; y < valid_h; y++) {
         const uint8_t* c = cur + y * cur_stride;
@@ -30,13 +53,15 @@ int ive_estimate_disparity_frame(
     int h = cfg->height;
     int mb_w = (w + 15) / 16;
     int mb_h = (h + 15) / 16;
-    int mb_idx = 0;
 
-    for (int mb_y = 0; mb_y < mb_h; mb_y++) {
+    int mb_y;
+    #pragma omp parallel for schedule(dynamic, 4)
+    for (mb_y = 0; mb_y < mb_h; mb_y++) {
         int y_pos = mb_y * 16;
         int valid_h = (y_pos + 16 <= h) ? 16 : (h - y_pos);
 
         for (int mb_x = 0; mb_x < mb_w; mb_x++) {
+            int mb_idx = mb_y * mb_w + mb_x;
             int x_pos = mb_x * 16;
             int valid_w = (x_pos + 16 <= w) ? 16 : (w - x_pos);
             const uint8_t* cur_mb = right_y + y_pos * w + x_pos;
@@ -62,10 +87,9 @@ int ive_estimate_disparity_frame(
             out_disparity[mb_idx].dx = best_dx;
             out_disparity[mb_idx].dy = 0;
             out_disparity[mb_idx].sad = best_sad;
-            mb_idx++;
         }
     }
-    return mb_idx;
+    return mb_w * mb_h;
 }
 
 int ive_encode_dependent_slice(
@@ -136,36 +160,55 @@ int ive_encode_dependent_slice(
     const uint8_t* l_y = (left_recon_frame && left_recon_frame->y_plane) ? left_recon_frame->y_plane : r_y;
 
     if (!right_frame->is_keyframe && r_y && l_y) {
-        // P-slice CAVLC macroblock coding with inter-view disparity vectors
+        // Step 1: Multi-Core Macroblock Parallel Disparity Estimation
+        stereoforge_disparity_t disp_buf[8192];
+        stereoforge_disparity_t* disp_map = (total_mbs <= 8192) ? disp_buf : (stereoforge_disparity_t*)malloc(total_mbs * sizeof(stereoforge_disparity_t));
+        if (!disp_map) {
+            free(rbsp);
+            return -1;
+        }
+
+        int mb_y;
+        #pragma omp parallel for schedule(dynamic, 4)
+        for (mb_y = 0; mb_y < mb_h; mb_y++) {
+            int y_pos = mb_y * 16;
+            int valid_h = (y_pos + 16 <= h) ? 16 : (h - y_pos);
+
+            for (int mb_x = 0; mb_x < mb_w; mb_x++) {
+                int mb_idx = mb_y * mb_w + mb_x;
+                int x_pos = mb_x * 16;
+                int valid_w = (x_pos + 16 <= w) ? 16 : (w - x_pos);
+                const uint8_t* cur_mb = r_y + y_pos * w + x_pos;
+
+                uint32_t best_sad = 0xFFFFFFFF;
+                int16_t best_dx = 0;
+                int min_dx = -32;
+                if (min_dx < -x_pos) min_dx = -x_pos;
+                int max_dx = 8;
+                if (max_dx > (w - valid_w - x_pos)) max_dx = w - valid_w - x_pos;
+
+                for (int dx = min_dx; dx <= max_dx; dx += 2) {
+                    const uint8_t* ref_mb = l_y + y_pos * w + (x_pos + dx);
+                    uint32_t s = sad_mb(cur_mb, w, ref_mb, w, valid_w, valid_h);
+                    if (s < best_sad) {
+                        best_sad = s;
+                        best_dx = (int16_t)dx;
+                    }
+                }
+
+                disp_map[mb_idx].dx = best_dx;
+                disp_map[mb_idx].dy = 0;
+                disp_map[mb_idx].sad = best_sad;
+            }
+        }
+
+        // Step 2: Sequential CAVLC bitstream coding from parallel disparity results
         int skip_run = 0;
         int prev_dx = 0;
 
         for (int mb_idx = 0; mb_idx < total_mbs; mb_idx++) {
-            int mb_y = mb_idx / mb_w;
-            int mb_x = mb_idx % mb_w;
-            int x_pos = mb_x * 16;
-            int y_pos = mb_y * 16;
-            int valid_w = (x_pos + 16 <= w) ? 16 : (w - x_pos);
-            int valid_h = (y_pos + 16 <= h) ? 16 : (h - y_pos);
-
-            const uint8_t* cur_mb = r_y + y_pos * w + x_pos;
-
-            // Search best horizontal disparity against Left Eye
-            uint32_t best_sad = 0xFFFFFFFF;
-            int16_t best_dx = 0;
-            int min_dx = -32;
-            if (min_dx < -x_pos) min_dx = -x_pos;
-            int max_dx = 8;
-            if (max_dx > (w - valid_w - x_pos)) max_dx = w - valid_w - x_pos;
-
-            for (int dx = min_dx; dx <= max_dx; dx += 2) {
-                const uint8_t* ref_mb = l_y + y_pos * w + (x_pos + dx);
-                uint32_t s = sad_mb(cur_mb, w, ref_mb, w, valid_w, valid_h);
-                if (s < best_sad) {
-                    best_sad = s;
-                    best_dx = (int16_t)dx;
-                }
-            }
+            int16_t best_dx = disp_map[mb_idx].dx;
+            uint32_t best_sad = disp_map[mb_idx].sad;
 
             // If block matches well with zero disparity shift, accumulate into skip run
             if (best_dx == 0 && best_sad < 256) {
@@ -190,6 +233,10 @@ int ive_encode_dependent_slice(
         }
         if (skip_run > 0) {
             bs_write_ue(&bs, (uint32_t)skip_run);
+        }
+
+        if (disp_map != disp_buf) {
+            free(disp_map);
         }
     } else {
         // I-slice / Anchor frame macroblock coding
