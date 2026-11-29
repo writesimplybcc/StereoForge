@@ -9,7 +9,21 @@ from pathlib import Path
 from typing import List, Optional, Dict, Any, Tuple
 import subprocess
 import shutil
+import json
 from stereoforge.pipeline.chapters import Chapter, extract_chapters, format_tsmuxer_chapter_option, create_ogm_chapters_file
+
+
+def get_mkvmerge_audio_track_ids(mkvmerge_bin: str, media_path: Path) -> List[int]:
+    """Inspects media file with mkvmerge -J to retrieve actual container track IDs for audio streams."""
+    try:
+        res = subprocess.run(
+            [mkvmerge_bin, "-J", str(media_path)],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=True
+        )
+        data = json.loads(res.stdout)
+        return [t["id"] for t in data.get("tracks", []) if t.get("type") == "audio"]
+    except Exception:
+        return []
 
 
 def find_mkvmerge(preferred: Optional[str] = None) -> str:
@@ -412,10 +426,19 @@ class MuxerEngine:
 
         if audio_source_path and audio_source_path.exists():
             # Ingest audio without duplicating the original video
+            actual_a_ids = get_mkvmerge_audio_track_ids(self.mkvmerge_bin, audio_source_path)
             if selected_audio_track is not None:
-                cmd.extend(["--audio-tracks", str(selected_audio_track), "-D", str(audio_source_path)])
+                sel_idx = selected_audio_track
+                mkv_tid = str(actual_a_ids[sel_idx]) if (actual_a_ids and sel_idx < len(actual_a_ids)) else str(sel_idx + 1)
+                cmd.extend(["--audio-tracks", mkv_tid, "-D", str(audio_source_path)])
             elif custom_audio_streams:
-                track_ids = [str(s.get("audio_index", idx)) for idx, s in enumerate(custom_audio_streams)]
+                track_ids = []
+                for idx, s in enumerate(custom_audio_streams):
+                    a_idx = s.get("audio_index", idx)
+                    if actual_a_ids and a_idx < len(actual_a_ids):
+                        track_ids.append(str(actual_a_ids[a_idx]))
+                    else:
+                        track_ids.append(str(a_idx + 1))
                 cmd.extend(["--audio-tracks", ",".join(track_ids)])
                 cmd.extend(["--default-track-flag", f"{track_ids[0]}:yes"])
                 for other_tid in track_ids[1:]:
@@ -443,14 +466,17 @@ class MuxerEngine:
             cmd.extend(["--generate-chapters", f"interval:{chapter_interval_minutes}m"])
 
         try:
-            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
+            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             if temp_chap_file and temp_chap_file.exists():
                 temp_chap_file.unlink()
+            if res.returncode not in (0, 1):
+                print(f"[StereoForge] MKV multiplexing failed (exit status {res.returncode}): {res.stderr}")
+                return False
             return True
-        except subprocess.CalledProcessError as e:
+        except Exception as e:
             if temp_chap_file and temp_chap_file.exists():
                 temp_chap_file.unlink()
-            print(f"[StereoForge] MKV muxing failed: {e.stderr}")
+            print(f"[StereoForge] MKV muxing failed: {e}")
             return False
 
     def mux_3d_bluray(

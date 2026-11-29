@@ -17,7 +17,7 @@ import time
 from stereoforge.pipeline.ingest import IngestionEngine, MediaProfile, StereoFormat
 from stereoforge.pipeline.pass1_base import BaseViewEncoder
 from stereoforge.pipeline.pass2_dependent import DependentViewEncoder
-from stereoforge.pipeline.muxer import MuxerEngine
+from stereoforge.pipeline.muxer import MuxerEngine, get_mkvmerge_audio_track_ids
 
 
 @dataclass
@@ -205,10 +205,19 @@ class StereoForgePipeline:
                     ])
                     if job.input_file and job.input_file.exists():
                         streams = job.custom_audio_streams if job.custom_audio_streams is not None else profile.audio_streams
+                        actual_a_ids = get_mkvmerge_audio_track_ids(mkvmerge_bin, job.input_file)
                         if job.selected_audio_track is not None:
-                            cmd_mkv.extend(["--audio-tracks", str(job.selected_audio_track), "-D", str(job.input_file)])
+                            sel_idx = job.selected_audio_track
+                            mkv_tid = str(actual_a_ids[sel_idx]) if (actual_a_ids and sel_idx < len(actual_a_ids)) else str(sel_idx + 1)
+                            cmd_mkv.extend(["--audio-tracks", mkv_tid, "-D", str(job.input_file)])
                         elif streams:
-                            track_ids = [str(s.get("audio_index", idx)) for idx, s in enumerate(streams)]
+                            track_ids = []
+                            for idx, s in enumerate(streams):
+                                a_idx = s.get("audio_index", idx)
+                                if actual_a_ids and a_idx < len(actual_a_ids):
+                                    track_ids.append(str(actual_a_ids[a_idx]))
+                                else:
+                                    track_ids.append(str(a_idx + 1))
                             cmd_mkv.extend(["--audio-tracks", ",".join(track_ids)])
                             cmd_mkv.extend(["--default-track-flag", f"{track_ids[0]}:yes"])
                             for other_tid in track_ids[1:]:
@@ -230,7 +239,9 @@ class StereoForgePipeline:
 
                     try:
                         import subprocess
-                        res = subprocess.run(cmd_mkv, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                        res = subprocess.run(cmd_mkv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                        if res.returncode not in (0, 1):
+                            raise RuntimeError(f"mkvmerge exited with status {res.returncode}: {res.stderr}")
                         mux_success = True
                     except Exception as e:
                         print(f"[StereoForge] Interleaved MKV muxing failed ({e}), falling back to standard dual-track...")
