@@ -41,6 +41,7 @@ THEMES: Dict[str, Dict[str, str]] = {
         "card_bg": "#FFFFFF",
         "input_bg": "#F1F5F9",
         "border": "#CBD5E1",
+        "checkbox_border": "#64748B",
         "accent": "#0284C7",
         "accent_hover": "#0369A1",
         "text": "#0F172A",
@@ -55,6 +56,7 @@ THEMES: Dict[str, Dict[str, str]] = {
         "card_bg": "#FFFFFF",
         "input_bg": "#E2E8F0",
         "border": "#CBD5E0",
+        "checkbox_border": "#718096",
         "accent": "#3182CE",
         "accent_hover": "#2B6CB0",
         "text": "#1A202C",
@@ -69,6 +71,7 @@ THEMES: Dict[str, Dict[str, str]] = {
         "card_bg": "#FFFFFF",
         "input_bg": "#F3EFE6",
         "border": "#E6DFD3",
+        "checkbox_border": "#78716C",
         "accent": "#D97706",
         "accent_hover": "#B45309",
         "text": "#292524",
@@ -83,6 +86,7 @@ THEMES: Dict[str, Dict[str, str]] = {
         "card_bg": "#FFFFFF",
         "input_bg": "#E6F4EC",
         "border": "#CCE7D8",
+        "checkbox_border": "#4B7B6B",
         "accent": "#059669",
         "accent_hover": "#047857",
         "text": "#064E3B",
@@ -98,6 +102,7 @@ THEMES: Dict[str, Dict[str, str]] = {
         "card_bg": "#141D38",
         "input_bg": "#1C2541",
         "border": "#2E3B5B",
+        "checkbox_border": "#38BDF8",
         "accent": "#00F5FF",
         "accent_hover": "#38BDF8",
         "text": "#E2E8F0",
@@ -112,6 +117,7 @@ THEMES: Dict[str, Dict[str, str]] = {
         "card_bg": "#252B37",
         "input_bg": "#2F3646",
         "border": "#3E4759",
+        "checkbox_border": "#64748B",
         "accent": "#4D96FF",
         "accent_hover": "#6BA6FF",
         "text": "#F1F5F9",
@@ -126,6 +132,7 @@ THEMES: Dict[str, Dict[str, str]] = {
         "card_bg": "#0F0F0F",
         "input_bg": "#181818",
         "border": "#2E2E2E",
+        "checkbox_border": "#525252",
         "accent": "#38BDF8",
         "accent_hover": "#60A5FA",
         "text": "#FFFFFF",
@@ -140,6 +147,7 @@ THEMES: Dict[str, Dict[str, str]] = {
         "card_bg": "#202024",
         "input_bg": "#27272A",
         "border": "#3F3F46",
+        "checkbox_border": "#71717A",
         "accent": "#F59E0B",
         "accent_hover": "#FBBF24",
         "text": "#F4F4F5",
@@ -568,6 +576,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         self.worker: Optional[WorkerThread] = None
         self.current_profile: Optional[MediaProfile] = None
         self.current_audio_streams: List[Dict[str, Any]] = []
+        self.swap_eyes: bool = False
 
         self.batch_jobs = []
         self.batch_worker = None
@@ -765,11 +774,9 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
             "Automatically samples video frames to detect and correct swapped Left/Right channels during encoding "
             "(disabled by default; use Preview 3D Anaglyph to verify visually)"
         )
-        self.swap_eyes_cb = QCheckBox("Force Swap Eyes")
         self.bluray_cap_cb = QCheckBox("Strict Blu-ray VBV Cap (Max 40 Mbps)")
         self.bluray_cap_cb.setChecked(False)
         opts_row.addWidget(self.auto_fix_inverted_cb)
-        opts_row.addWidget(self.swap_eyes_cb)
         opts_row.addWidget(self.bluray_cap_cb)
         opts_row.addStretch()
         set_layout.addLayout(opts_row)
@@ -1327,6 +1334,11 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
     def apply_theme(self, theme_name: str = "☀️ Clean Light"):
         theme = THEMES.get(theme_name, THEMES["☀️ Clean Light"])
 
+        assets_dir = Path(__file__).parent / "assets"
+        check_icon_file = "check_dark.png" if theme.get("btn_text", "#FFFFFF").lower() in ("#0b132b", "#0f172a", "#1a202c", "#000000", "#18181b") else "check_white.png"
+        check_icon_path = str(assets_dir / check_icon_file).replace("\\", "/")
+        cb_border = theme.get("checkbox_border", theme["border"])
+
         self.header_label.setStyleSheet(f"color: {theme['header_color']}; margin: 0;")
         self.subhead_label.setStyleSheet(f"color: {theme['text_dim']}; margin-bottom: 2px;")
         self.status_label.setStyleSheet(f"color: {theme['header_color']};")
@@ -1382,7 +1394,34 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
                 color: {theme['text']};
                 selection-background-color: {theme['border']};
             }}
-            QCheckBox {{ color: {theme['text']}; background-color: transparent; }}
+            QCheckBox {{
+                color: {theme['text']};
+                background-color: transparent;
+                spacing: 8px;
+                font-size: 13px;
+                font-weight: 500;
+            }}
+            QCheckBox::indicator {{
+                width: 17px;
+                height: 17px;
+                border: 2px solid {cb_border};
+                border-radius: 4px;
+                background-color: {theme['input_bg']};
+            }}
+            QCheckBox::indicator:hover {{
+                border: 2px solid {theme['accent']};
+                background-color: {theme['card_bg']};
+            }}
+            QCheckBox::indicator:checked {{
+                border: 2px solid {theme['accent']};
+                background-color: {theme['accent']};
+                image: url("{check_icon_path}");
+            }}
+            QCheckBox::indicator:checked:hover {{
+                border: 2px solid {theme['accent_hover']};
+                background-color: {theme['accent_hover']};
+                image: url("{check_icon_path}");
+            }}
             QProgressBar {{
                 border: 1px solid {theme['border']};
                 border-radius: 5px;
@@ -1536,6 +1575,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         )
         if path:
             self.input_file = Path(path)
+            self.swap_eyes = False
             self.file_label.setText(f"Left: {self.input_file.name}")
             self.log(f"Ingested Left: {self.input_file}")
 
@@ -1795,15 +1835,15 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
             input_file=self.input_file,
             right_file=self.right_file,
             format_type=fmt,
-            swap_eyes=self.swap_eyes_cb.isChecked(),
+            swap_eyes=self.swap_eyes,
             duration=duration
         )
 
         if dialog.exec():
-            # Sync swap eyes checkbox if user changed orientation in preview
-            self.swap_eyes_cb.setChecked(dialog.swap_eyes)
-            if dialog.swap_eyes:
-                self.log("🔄 Eye orientation set to: SWAPPED (Left/Right Inverted)")
+            # Sync swap eyes if user changed orientation in preview
+            self.swap_eyes = dialog.swap_eyes
+            if self.swap_eyes:
+                self.log("🔄 Eye orientation set to: SWAPPED (Left/Right Inverted via Preview)")
             else:
                 self.log("👁️ Eye orientation set to: STANDARD (Normal Left/Right)")
 
@@ -1915,7 +1955,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
             output_file=Path(out_path),
             target_bitrate_mbps=self.bitrate_slider.value(),
             strict_bluray=self.bluray_cap_cb.isChecked(),
-            swap_eyes=self.swap_eyes_cb.isChecked(),
+            swap_eyes=self.swap_eyes,
             title=custom_title,
             layout_override=layout_override,
             auto_detect_inverted_eyes=self.auto_fix_inverted_cb.isChecked(),
