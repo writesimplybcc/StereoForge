@@ -91,7 +91,7 @@ class StereoForgePipeline:
         if job.auto_detect_inverted_eyes:
             report("Analyzing stereoscopic orientation across video...", 0.065)
             dur = profile.duration if profile.duration > 0 else 60.0
-            test_points = [dur * 0.25, dur * 0.50, dur * 0.75]
+            test_points = [dur * 0.15, dur * 0.25, dur * 0.35, dur * 0.50, dur * 0.65, dur * 0.75, dur * 0.85]
             inverted_votes = 0
             valid_samples = 0
             for tp in test_points:
@@ -106,16 +106,16 @@ class StereoForgePipeline:
                 if l_img is not None and r_img is not None:
                     from stereoforge.core.disparity import detect_inverted_eyes
                     res = detect_inverted_eyes(l_img, r_img)
-                    if res.get("confidence", 0.0) >= 0.5:
+                    if res.get("confidence", 0.0) >= 0.60:
                         valid_samples += 1
                         if res.get("is_inverted", False):
                             inverted_votes += 1
 
-            if valid_samples > 0 and inverted_votes > (valid_samples / 2):
+            if valid_samples >= 3 and inverted_votes >= int(valid_samples * 0.75):
                 report(f"⚠️ Pseudoscopic (inverted eyes) detected ({inverted_votes}/{valid_samples} samples)! Auto-correcting Left/Right channels.", 0.07)
                 job.swap_eyes = not job.swap_eyes
             else:
-                report("Stereoscopic eye orientation verified: Standard Left/Right.", 0.07)
+                report(f"Stereoscopic eye orientation verified: Standard Left/Right ({valid_samples} valid frames analyzed).", 0.07)
 
         # Allocate bitrates
         total_kbps = job.target_bitrate_mbps * 1000

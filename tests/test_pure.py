@@ -343,6 +343,35 @@ def test_inter_view_disparity_analysis():
     assert metrics.estimated_bitrate_saving_pct >= 15.0
 
 
+def test_pseudoscopic_inverted_eyes_detection():
+    """Verify that detect_inverted_eyes reliably differentiates standard, inverted, and dark frames."""
+    import numpy as np
+    from stereoforge.core.disparity import detect_inverted_eyes
+
+    # 1. Dark / transition frame test -> Indeterminate (confidence 0.0)
+    dark_l = np.full((120, 160, 3), 10, dtype=np.uint8)
+    dark_r = np.full((120, 160, 3), 10, dtype=np.uint8)
+    res_dark = detect_inverted_eyes(dark_l, dark_r)
+    assert res_dark["confidence"] == 0.0
+    assert res_dark["is_inverted"] is False
+
+    # 2. Standard stereoscopic pattern (background in top 40% has positive parallax x_R > x_L)
+    left = np.zeros((200, 300, 3), dtype=np.uint8)
+    right = np.zeros((200, 300, 3), dtype=np.uint8)
+    y, x = np.ogrid[:80, :300]
+    pattern_l = ((x // 10) % 2 == 0) & ((y // 10) % 2 == 0)
+    left[:80, :][pattern_l] = 220
+    pattern_r = (((x - 6) // 10) % 2 == 0) & ((y // 10) % 2 == 0)
+    right[:80, :][pattern_r] = 220
+
+    res_std = detect_inverted_eyes(left, right)
+    assert res_std["is_inverted"] is False
+
+    # 3. Inverted pattern (swapped channels produce negative parallax in upper background)
+    res_inv = detect_inverted_eyes(right, left)
+    assert res_inv["is_inverted"] is True
+
+
 def test_cross_platform_assets_and_scripts():
     """Verify that all platform launchers, scripts, and encoders comply with OS requirements."""
     repo_root = Path(__file__).resolve().parents[1]

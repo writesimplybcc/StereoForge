@@ -760,8 +760,11 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
 
         opts_row = QHBoxLayout()
         self.auto_fix_inverted_cb = QCheckBox("Auto-Fix Inverted Eyes")
-        self.auto_fix_inverted_cb.setChecked(True)
-        self.auto_fix_inverted_cb.setToolTip("Automatically tests stereoscopic convergence and flips reversed channels")
+        self.auto_fix_inverted_cb.setChecked(False)
+        self.auto_fix_inverted_cb.setToolTip(
+            "Automatically samples video frames to detect and correct swapped Left/Right channels during encoding "
+            "(disabled by default; use Preview 3D Anaglyph to verify visually)"
+        )
         self.swap_eyes_cb = QCheckBox("Force Swap Eyes")
         self.bluray_cap_cb = QCheckBox("Strict Blu-ray VBV Cap (Max 40 Mbps)")
         self.bluray_cap_cb.setChecked(False)
