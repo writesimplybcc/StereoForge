@@ -16,7 +16,10 @@ from pathlib import Path
 
 TOOLS_DIR = Path(__file__).resolve().parent
 
-TSMUXER_URL = "https://github.com/justdan96/tsMuxer/releases/download/v2.7.0/tsMuxer-2.7.0-win64.zip"
+TSMUXER_URLS = [
+    "https://github.com/justdan96/tsMuxer/releases/download/2.7.0/tsMuxer-2.7.0-win64.zip",
+    "https://github.com/justdan96/tsMuxer/releases/download/nightly-2024-04-18-02-12-19/tsMuxer-nightly-2024-04-18-02-12-19-win64.zip",
+]
 SUBWOOFA_URL = "https://github.com/callumcomplains/subwoofa/releases/download/b0.1.0-2026-10-11-18-28-28/Subwoofa-b0.1.0-2026-10-11-18-28-28-windows-portable.zip"
 
 
@@ -27,22 +30,24 @@ def download_tsmuxer() -> bool:
         return True
 
     print("📥 Downloading tsMuxeR v2.7.0 for Windows x64...")
-    try:
-        req = urllib.request.Request(TSMUXER_URL, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req) as resp:
-            data = resp.read()
-        with zipfile.ZipFile(io.BytesIO(data)) as zf:
-            for member in zf.namelist():
-                if member.lower().endswith("tsmuxer.exe"):
-                    with zf.open(member) as src, open(target_exe, "wb") as dst:
-                        dst.write(src.read())
-                    print(f"✅ Extracted tsMuxeR.exe to: {target_exe}")
-                    return True
-        print("❌ Could not locate tsMuxeR.exe inside downloaded archive.")
-        return False
-    except Exception as e:
-        print(f"❌ Failed to download tsMuxeR: {e}")
-        return False
+    for url in TSMUXER_URLS:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req) as resp:
+                data = resp.read()
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                for member in zf.namelist():
+                    if member.lower().endswith("tsmuxer.exe"):
+                        with zf.open(member) as src, open(target_exe, "wb") as dst:
+                            dst.write(src.read())
+                        print(f"✅ Extracted tsMuxeR.exe to: {target_exe}")
+                        return True
+        except Exception as e:
+            print(f"   [Notice] URL {url} failed ({e}), trying fallback...")
+            continue
+
+    print("❌ Failed to download tsMuxeR from all mirror sources.")
+    return False
 
 
 def download_subwoofa() -> bool:
