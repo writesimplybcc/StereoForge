@@ -187,6 +187,15 @@ def test_anaglyph_filter_generation():
     assert is_c2
     assert "hstack" in f_dual
 
+    # Test Full-SBS (sbsl) and Full-TAB (abl)
+    f_fsbs, _ = get_anaglyph_filter_config(StereoFormat.FULL_SBS, swap_eyes=False)
+    assert "stereo3d=sbsl:arcd" in f_fsbs
+    assert "setsar=1" in f_fsbs
+
+    f_ftab, _ = get_anaglyph_filter_config(StereoFormat.FULL_TAB, swap_eyes=False)
+    assert "stereo3d=abl:arcd" in f_ftab
+    assert "setsar=1" in f_ftab
+
     # Test standard Red/Cyan full color (arcc)
     f_arcc, _ = get_anaglyph_filter_config(StereoFormat.HALF_SBS, swap_eyes=False, mode="arcc")
     assert "stereo3d=sbs2l:arcc" in f_arcc

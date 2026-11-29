@@ -33,19 +33,23 @@ def get_anaglyph_filter_config(
     """Generates the appropriate FFmpeg stereo3d filter string."""
     if is_dual:
         if swap_eyes:
-            filter_str = f"[1:v]scale=960:1080[l];[0:v]scale=960:1080[r];[l][r]hstack,stereo3d=sbs2l:{mode},scale=960:540"
+            filter_str = f"[1:v]scale=960:1080[l];[0:v]scale=960:1080[r];[l][r]hstack,stereo3d=sbs2l:{mode},scale=960:540,setsar=1"
         else:
-            filter_str = f"[0:v]scale=960:1080[l];[1:v]scale=960:1080[r];[l][r]hstack,stereo3d=sbs2l:{mode},scale=960:540"
+            filter_str = f"[0:v]scale=960:1080[l];[1:v]scale=960:1080[r];[l][r]hstack,stereo3d=sbs2l:{mode},scale=960:540,setsar=1"
         return filter_str, True
 
-    if format_type in (StereoFormat.FULL_SBS, StereoFormat.HALF_SBS):
+    if format_type == StereoFormat.FULL_SBS:
+        in_code = "sbsr" if swap_eyes else "sbsl"
+    elif format_type == StereoFormat.HALF_SBS:
         in_code = "sbs2r" if swap_eyes else "sbs2l"
-    elif format_type in (StereoFormat.FULL_TAB, StereoFormat.HALF_TAB):
+    elif format_type == StereoFormat.FULL_TAB:
+        in_code = "abr" if swap_eyes else "abl"
+    elif format_type == StereoFormat.HALF_TAB:
         in_code = "ab2r" if swap_eyes else "ab2l"
     else:
         in_code = "sbs2r" if swap_eyes else "sbs2l"
 
-    filter_str = f"stereo3d={in_code}:{mode},scale=960:540"
+    filter_str = f"stereo3d={in_code}:{mode},scale=960:540,setsar=1"
     return filter_str, False
 
 

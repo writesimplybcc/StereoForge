@@ -133,17 +133,31 @@ class IngestionEngine:
         tag_blob = " ".join([str(v) for v in list(stream_tags.values()) + list(format_tags.values())]).lower()
 
         matching_right = find_matching_eye_file(filepath)
+        tab_keywords = [
+            "top_bottom", "topbottom", "top-bottom", "top bottom",
+            "top_and_bottom", "top-and-bottom", "top and bottom",
+            "over_under", "overunder", "over-under", "over under",
+            "over_and_under", "over-and-under", "over and under",
+            "above_below", "abovebelow", "above-below", "above below",
+            "tab", "hou", "fou", "_ou", "-ou", ".ou",
+            "abl", "abr", "ab2l", "ab2r", "tb2l", "tb2r",
+            "_tb", "-tb", ".tb", "3dtb"
+        ]
+        sbs_keywords = [
+            "side_by_side", "sidebyside", "side-by-side", "side by side",
+            "left_right", "leftright", "left-right", "left right",
+            "sbs", "hsbs", "fsbs", "half-sbs", "full-sbs",
+            "sbsl", "sbsr", "sbs2l", "sbs2r",
+            "_lr", "-lr", ".lr", "3dlr"
+        ]
+
         if matching_right:
             stereo_format = StereoFormat.DUAL_FILES
         elif video_count > 1 and filepath.suffix.lower() == ".avi":
             stereo_format = StereoFormat.MULTI_STREAM_AVI
-        elif any(k in tag_blob for k in ["top_bottom", "topbottom", "over_under", "overunder", "tab", "hou"]):
+        elif any(k in tag_blob for k in tab_keywords) or any(k in filename_lower for k in tab_keywords):
             stereo_format = StereoFormat.FULL_TAB if aspect <= 1.0 else StereoFormat.HALF_TAB
-        elif any(k in tag_blob for k in ["side_by_side", "sidebyside", "left_right", "sbs", "hsbs"]):
-            stereo_format = StereoFormat.FULL_SBS if aspect >= 3.0 else StereoFormat.HALF_SBS
-        elif any(k in filename_lower for k in ["tab", "overunder", "over-under", "topbottom", "top-bottom", "_ou", "-ou", "hou", "fou"]):
-            stereo_format = StereoFormat.FULL_TAB if aspect <= 1.0 else StereoFormat.HALF_TAB
-        elif any(k in filename_lower for k in ["sbs", "sidebyside", "side-by-side", "half-sbs", "hsbs", "fsbs"]):
+        elif any(k in tag_blob for k in sbs_keywords) or any(k in filename_lower for k in sbs_keywords):
             stereo_format = StereoFormat.FULL_SBS if aspect >= 3.0 else StereoFormat.HALF_SBS
         elif aspect >= 3.0 or (width >= 3840 and height <= 1200):
             # Ultra-wide aspect: Full-SBS (e.g. 3840x1080 or 7680x2160)
