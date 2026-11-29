@@ -6,7 +6,7 @@ Automates:
 """
 
 from pathlib import Path
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 import subprocess
 import shutil
 from stereoforge.pipeline.chapters import Chapter, extract_chapters, format_tsmuxer_chapter_option, create_ogm_chapters_file
@@ -232,6 +232,108 @@ class MuxerEngine:
     def is_subwoofa_available(self) -> bool:
         return shutil.which(self.subwoofa_bin) is not None or Path(self.subwoofa_bin).is_file()
 
+    def encode_lossless_audio_subwoofa(
+        self,
+        audio_source_path: Path,
+        output_file: Path,
+        audio_index: int = 0,
+        channels: int = 6,
+        sample_rate: Optional[int] = 48000,
+        stream_type: str = "dtshd-ma",
+        temp_tracker: Optional[List[Path]] = None
+    ) -> Tuple[bool, str]:
+        """Encodes lossless multichannel audio to DTS-HD Master Audio or Dolby TrueHD using Subwoofa.
+
+        Implements author specifications (@callumcomplains):
+        1. Layout mapping: '7.1-side-rear' (8ch), '5.1' (6ch), '2.0' (2ch split stems), '1.0' (1ch).
+        2. Diagnostics: Captures stdout/stderr to show diagnostics instead of DEVNULL.
+        3. Poly WAV channel order: applies '--channel-order mask' for FFmpeg channel mask compliance.
+        4. Sample rate envelope: max 96kHz for 7.1 layouts; up to 192kHz for 5.1 and below.
+        5. Supports both DTS-HD MA ('--stream dtshd-ma --dest bluray-primary') and TrueHD ('--stream truehd --dest generic').
+        """
+        if not self.is_subwoofa_available():
+            return False, "Subwoofa executable not available"
+
+        dest = "bluray-primary" if stream_type == "dtshd-ma" else "generic"
+        sr_int = int(sample_rate) if sample_rate else 48000
+
+        # Subwoofa & DTS-HD MA sample rate limits:
+        # 7.1 and above only supports 48kHz and 96kHz.
+        # 5.1 and below supports 48kHz, 96kHz, and 192kHz.
+        if channels > 6:
+            target_sr = 96000 if sr_int >= 96000 else 48000
+            layout = "7.1-side-rear"
+        elif channels > 2:
+            target_sr = sr_int if sr_int in (48000, 96000, 192000) else 48000
+            layout = "5.1"
+        elif channels == 1:
+            target_sr = sr_int if sr_int in (48000, 96000, 192000) else 48000
+            layout = "1.0"
+        else:
+            target_sr = sr_int if sr_int in (48000, 96000, 192000) else 48000
+            layout = "2.0"
+
+        ar_args = ["-ar", str(target_sr)]
+
+        try:
+            if channels == 2 and stream_type == "dtshd-ma":
+                parent = output_file.parent
+                l_wav = parent / f"temp_subwoofa_{audio_index}.L.wav"
+                r_wav = parent / f"temp_subwoofa_{audio_index}.R.wav"
+                if temp_tracker is not None:
+                    temp_tracker.extend([l_wav, r_wav])
+
+                subprocess.run(
+                    ["ffmpeg", "-y", "-i", str(audio_source_path), "-map", f"0:a:{audio_index}"] + ar_args +
+                    ["-filter_complex", "[0:a]channelsplit=channel_layout=stereo[left][right]",
+                     "-map", "[left]", "-c:a", "pcm_s24le", str(l_wav),
+                     "-map", "[right]", "-c:a", "pcm_s24le", str(r_wav)],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
+                )
+
+                sub_cmd = [
+                    self.subwoofa_bin, "encode",
+                    "--stream", stream_type,
+                    "--dest", dest,
+                    "--layout", layout,
+                    "--auto-import", str(l_wav),
+                    "-o", str(output_file)
+                ]
+            else:
+                temp_wav = output_file.parent / f"temp_subwoofa_{audio_index}.wav"
+                if temp_tracker is not None:
+                    temp_tracker.append(temp_wav)
+
+                subprocess.run(
+                    ["ffmpeg", "-y", "-i", str(audio_source_path), "-map", f"0:a:{audio_index}", "-c:a", "pcm_s24le"] + ar_args + [str(temp_wav)],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
+                )
+
+                sub_cmd = [
+                    self.subwoofa_bin, "encode",
+                    "--stream", stream_type,
+                    "--dest", dest,
+                    "--layout", layout,
+                    "--channel-order", "mask",
+                    "--auto-import", str(temp_wav),
+                    "-o", str(output_file)
+                ]
+
+            res = subprocess.run(sub_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            returncode = getattr(res, "returncode", 0)
+            if returncode == 0:
+                stdout_str = str(getattr(res, "stdout", "") or "").strip()
+                if stdout_str:
+                    print(f"[StereoForge] Subwoofa: {stdout_str}")
+                return True, ""
+            else:
+                err_msg = str(getattr(res, "stderr", "") or getattr(res, "stdout", "") or f"exit code {returncode}").strip()
+                print(f"[StereoForge] ⚠️ Subwoofa encode error (track {audio_index}): {err_msg}")
+                return False, err_msg
+        except Exception as e:
+            print(f"[StereoForge] ⚠️ Subwoofa execution exception: {e}")
+            return False, str(e)
+
     def mux_3d_mkv(
         self,
         base_video_path: Path,
@@ -432,33 +534,40 @@ class MuxerEngine:
                         temp_audio_files.append(temp_file)
                         a_str = str(temp_file).replace("\\", "/")
                         meta_lines.append(f'A_EAC3, "{a_str}"{lang_param}')
-                    elif codec == "flac" and self.is_subwoofa_available():
-                        # Encode FLAC directly to DTS-HD Master Audio using bundled Subwoofa
+                    elif codec in ("flac", "pcm_s16le", "pcm_s24le", "pcm_s32le", "wav", "alac") and self.is_subwoofa_available():
+                        # Encode lossless audio directly to DTS-HD Master Audio using bundled Subwoofa
                         print(f"[StereoForge] Encoding lossless DTS-HD Master Audio (track {a_idx}) via Subwoofa...")
-                        temp_wav = output_dir_or_iso.parent / f"temp_tsmuxer_audio_{a_idx}.wav"
                         temp_dtshd = output_dir_or_iso.parent / f"temp_tsmuxer_audio_{a_idx}.dtshd"
-                        sr = a_info.get("sample_rate")
-                        ar_args = ["-ar", "48000"] if (not sr or int(sr) not in (48000, 96000, 192000)) else []
-                        subprocess.run(
-                            ["ffmpeg", "-y", "-i", str(audio_source_path), "-map", f"0:a:{a_idx}", "-c:a", "pcm_s24le"] + ar_args + [str(temp_wav)],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
-                        )
-                        temp_audio_files.append(temp_wav)
                         channels = a_info.get("channels", 2)
-                        layout = "5.1" if channels == 6 else ("7.1" if channels == 8 else ("stereo" if channels == 2 else "5.1"))
-                        sub_cmd = [
-                            self.subwoofa_bin, "encode",
-                            "--stream", "dtshd-ma",
-                            "--dest", "bluray-primary",
-                            "--layout", layout,
-                            "--auto-import", str(temp_wav),
-                            "-o", str(temp_dtshd)
-                        ]
-                        subprocess.run(sub_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-                        temp_audio_files.append(temp_dtshd)
-                        a_str = str(temp_dtshd).replace("\\", "/")
-                        meta_lines.append(f'A_DTS, "{a_str}"{lang_param}')
-                    elif codec in ("flac", "pcm_s16le", "pcm_s24le", "pcm_bluray", "pcm_s32le", "wav"):
+                        sr = a_info.get("sample_rate")
+
+                        ok, err_msg = self.encode_lossless_audio_subwoofa(
+                            audio_source_path=audio_source_path,
+                            output_file=temp_dtshd,
+                            audio_index=a_idx,
+                            channels=channels,
+                            sample_rate=sr,
+                            stream_type="dtshd-ma",
+                            temp_tracker=temp_audio_files
+                        )
+
+                        if ok:
+                            temp_audio_files.append(temp_dtshd)
+                            a_str = str(temp_dtshd).replace("\\", "/")
+                            meta_lines.append(f'A_DTS, "{a_str}"{lang_param}')
+                        else:
+                            print(f"[StereoForge] Subwoofa error: {err_msg}. Falling back to Blu-ray standard LPCM...")
+                            temp_file = output_dir_or_iso.parent / f"temp_tsmuxer_audio_{a_idx}.wav"
+                            sr_int = int(sr) if sr else 48000
+                            ar_args = ["-ar", "48000"] if sr_int not in (48000, 96000, 192000) else []
+                            subprocess.run(
+                                ["ffmpeg", "-y", "-i", str(audio_source_path), "-map", f"0:a:{a_idx}", "-c:a", "pcm_s16le"] + ar_args + [str(temp_file)],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
+                            )
+                            temp_audio_files.append(temp_file)
+                            a_str = str(temp_file).replace("\\", "/")
+                            meta_lines.append(f'A_LPCM, "{a_str}"{lang_param}')
+                    elif codec in ("flac", "pcm_s16le", "pcm_s24le", "pcm_bluray", "pcm_s32le", "wav", "alac"):
                         temp_file = output_dir_or_iso.parent / f"temp_tsmuxer_audio_{a_idx}.wav"
                         # Blu-ray LPCM standard strictly requires 48kHz, 96kHz, or 192kHz sample rates
                         sr = a_info.get("sample_rate")

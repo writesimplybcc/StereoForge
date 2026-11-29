@@ -254,3 +254,126 @@ def test_hdr_and_deinterlace_filter_chains():
     l_deint, r_deint = IngestionEngine.get_filter_chains(profile_interlaced)
     assert "bwdif=" in l_deint
     assert "crop=iw/2" in l_deint
+
+
+def test_subwoofa_command_builder_71_and_51_and_20():
+    """Validates Subwoofa command building according to author specifications."""
+    muxer = MuxerEngine()
+
+    captured_cmds = []
+    def mock_sub_run(cmd, *args, **kwargs):
+        captured_cmds.append(cmd)
+        mock_res = MagicMock()
+        mock_res.returncode = 0
+        mock_res.stdout = "wrote stream successfully"
+        mock_res.stderr = ""
+        return mock_res
+
+    with patch("subprocess.run", side_effect=mock_sub_run):
+        with patch.object(muxer, "is_subwoofa_available", return_value=True):
+            # 1. Test 7.1 DTS-HD MA (8 channels, 192kHz source -> capped to 96kHz, layout 7.1-side-rear)
+            ok_71, err_71 = muxer.encode_lossless_audio_subwoofa(
+                audio_source_path=Path("mock.mkv"),
+                output_file=Path("out_71.dtshd"),
+                audio_index=0,
+                channels=8,
+                sample_rate=192000,
+                stream_type="dtshd-ma"
+            )
+            assert ok_71 is True
+            # Find subwoofa invocation
+            sub_71 = next(c for c in captured_cmds if "subwoofa" in str(c[0]).lower() and "out_71.dtshd" in c)
+            assert "--layout" in sub_71
+            assert "7.1-side-rear" in sub_71
+            assert "--channel-order" in sub_71
+            assert "mask" in sub_71
+            assert "--dest" in sub_71
+            assert "bluray-primary" in sub_71
+            # Verify FFmpeg intermediate extraction capped at 96000
+            ff_71 = next(c for c in captured_cmds if "ffmpeg" in str(c[0]).lower() and "-ar" in c)
+            ar_idx = ff_71.index("-ar")
+            assert ff_71[ar_idx + 1] == "96000"
+
+            captured_cmds.clear()
+
+            # 2. Test 5.1 DTS-HD MA (6 channels, 192kHz allowed, layout 5.1)
+            ok_51, err_51 = muxer.encode_lossless_audio_subwoofa(
+                audio_source_path=Path("mock.mkv"),
+                output_file=Path("out_51.dtshd"),
+                audio_index=1,
+                channels=6,
+                sample_rate=192000,
+                stream_type="dtshd-ma"
+            )
+            assert ok_51 is True
+            sub_51 = next(c for c in captured_cmds if "subwoofa" in str(c[0]).lower() and "out_51.dtshd" in c)
+            assert "--layout" in sub_51
+            assert "5.1" in sub_51
+            assert "--channel-order" in sub_51
+            assert "mask" in sub_51
+            ff_51 = next(c for c in captured_cmds if "ffmpeg" in str(c[0]).lower() and "-ar" in c)
+            ar_idx = ff_51.index("-ar")
+            assert ff_51[ar_idx + 1] == "192000"
+
+            captured_cmds.clear()
+
+            # 3. Test 2.0 Stereo DTS-HD MA (2 channels, stereo split stems, layout 2.0)
+            ok_20, err_20 = muxer.encode_lossless_audio_subwoofa(
+                audio_source_path=Path("mock.mkv"),
+                output_file=Path("out_20.dtshd"),
+                audio_index=2,
+                channels=2,
+                sample_rate=48000,
+                stream_type="dtshd-ma"
+            )
+            assert ok_20 is True
+            sub_20 = next(c for c in captured_cmds if "subwoofa" in str(c[0]).lower() and "out_20.dtshd" in c)
+            assert "--layout" in sub_20
+            assert "2.0" in sub_20
+            assert "--auto-import" in sub_20
+            auto_imp_idx = sub_20.index("--auto-import") + 1
+            assert ".L.wav" in sub_20[auto_imp_idx]
+
+            captured_cmds.clear()
+
+            # 4. Test TrueHD (stream_type="truehd", layout 7.1-side-rear, dest generic)
+            ok_thd, err_thd = muxer.encode_lossless_audio_subwoofa(
+                audio_source_path=Path("mock.mkv"),
+                output_file=Path("out_71.thd"),
+                audio_index=3,
+                channels=8,
+                sample_rate=48000,
+                stream_type="truehd"
+            )
+            assert ok_thd is True
+            sub_thd = next(c for c in captured_cmds if "subwoofa" in str(c[0]).lower() and "out_71.thd" in c)
+            assert "--stream" in sub_thd
+            assert "truehd" in sub_thd
+            assert "--dest" in sub_thd
+            assert "generic" in sub_thd
+
+
+def test_subwoofa_stderr_reporting_on_failure():
+    """Verifies that non-zero Subwoofa exits capture and return exact stderr diagnostics."""
+    muxer = MuxerEngine()
+
+    def mock_sub_fail(cmd, *args, **kwargs):
+        mock_res = MagicMock()
+        if "subwoofa" in str(cmd[0]).lower():
+            mock_res.returncode = 1
+            mock_res.stdout = ""
+            mock_res.stderr = "error: channel count exceeds maximum allowed"
+        else:
+            mock_res.returncode = 0
+        return mock_res
+
+    with patch("subprocess.run", side_effect=mock_sub_fail):
+        with patch.object(muxer, "is_subwoofa_available", return_value=True):
+            ok, err = muxer.encode_lossless_audio_subwoofa(
+                audio_source_path=Path("mock.mkv"),
+                output_file=Path("out_fail.dtshd"),
+                channels=8
+            )
+            assert ok is False
+            assert "channel count exceeds maximum allowed" in err
+
