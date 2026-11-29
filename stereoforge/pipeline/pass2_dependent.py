@@ -71,6 +71,7 @@ class DependentViewEncoder:
         cmd = [
             self.ffmpeg_bin,
             "-y",
+            "-hwaccel", "auto",
             "-i", str(input_media),
         ]
         if profile.stereo_format == StereoFormat.MULTI_STREAM_AVI:

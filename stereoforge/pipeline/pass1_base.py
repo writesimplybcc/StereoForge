@@ -171,6 +171,7 @@ class BaseViewEncoder:
         cmd = [
             self.ffmpeg_bin,
             "-y",
+            "-hwaccel", "auto",
             "-i", str(profile.path),
         ]
         if profile.stereo_format == StereoFormat.MULTI_STREAM_AVI:
