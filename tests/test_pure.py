@@ -343,6 +343,53 @@ def test_inter_view_disparity_analysis():
     assert metrics.estimated_bitrate_saving_pct >= 15.0
 
 
+def test_cross_platform_assets_and_scripts():
+    """Verify that all platform launchers, scripts, and encoders comply with OS requirements."""
+    repo_root = Path(__file__).resolve().parents[1]
+
+    # 1. Enforce pure LF (no CRLF) on Unix shell scripts (prevents \r errors on macOS & Linux)
+    unix_scripts = [
+        repo_root / "run_stereoforge.sh",
+        repo_root / "scripts" / "package_macos.sh",
+        repo_root / "scripts" / "package_linux.sh",
+    ]
+    for script in unix_scripts:
+        if script.exists():
+            content = script.read_bytes()
+            assert b"\r\n" not in content, f"Script {script.name} must have LF line endings for macOS/Linux compatibility!"
+            assert content.startswith(b"#!/usr/bin/env bash"), f"Script {script.name} must have a valid bash shebang!"
+
+    # 2. Verify Windows launchers exist and are syntax-safe
+    win_bat = repo_root / "run_stereoforge.bat"
+    assert win_bat.exists()
+    bat_text = win_bat.read_text(encoding="utf-8", errors="ignore")
+    # Verify no unescaped parens in echo blocks that break cmd.exe parser
+    for line in bat_text.splitlines():
+        if "echo" in line.lower() and "(" in line and ")" in line:
+            # If inside an if ( block, literal parens must be escaped as ^( or ^)
+            assert "^(" in line or not line.strip().startswith("echo ("), f"Unescaped parenthesis in batch line: {line}"
+
+    # 3. Verify hardware encoder configurations across all major OSes
+    from stereoforge.pipeline.pass1_base import get_h264_encoder_options
+
+    # macOS VideoToolbox
+    mac_opts = get_h264_encoder_options("h264_videotoolbox", bitrate_kbps=28000, strict_bluray=True)
+    assert "-c:v" in mac_opts and "h264_videotoolbox" in mac_opts
+    assert "-b:v" in mac_opts and "28000k" in mac_opts
+
+    # Linux / Windows NVENC
+    nvenc_opts = get_h264_encoder_options("h264_nvenc", bitrate_kbps=28000, strict_bluray=True)
+    assert "h264_nvenc" in nvenc_opts and "-preset" in nvenc_opts
+
+    # Linux VAAPI
+    vaapi_opts = get_h264_encoder_options("h264_vaapi", bitrate_kbps=28000, strict_bluray=True)
+    assert "h264_vaapi" in vaapi_opts
+
+    # Universal CPU libx264
+    x264_opts = get_h264_encoder_options("libx264", bitrate_kbps=28000, strict_bluray=True)
+    assert "libx264" in x264_opts and "-level:v" in x264_opts and "4.1" in x264_opts
+
+
 if __name__ == "__main__":
     test_frame_manifest_serialization()
     test_mvc_nal_header_packing()
@@ -358,4 +405,5 @@ if __name__ == "__main__":
     test_subset_sps_generation()
     test_prefix_nal_generation()
     test_inter_view_disparity_analysis()
+    test_cross_platform_assets_and_scripts()
     print("ALL PURE PYTHON TESTS PASSED!")
