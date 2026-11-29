@@ -988,9 +988,9 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         batch_layout.setSpacing(10)
         batch_layout.setContentsMargins(0, 8, 0, 0)
 
-        # Batch Toolbar
-        batch_top_bar = QHBoxLayout()
-        batch_top_bar.setSpacing(8)
+        # Batch Toolbar - Row 1: File Actions & Suffix
+        batch_actions_bar = QHBoxLayout()
+        batch_actions_bar.setSpacing(8)
 
         add_files_btn = QPushButton("➕ Add Video Files...")
         add_files_btn.clicked.connect(self.batch_add_files)
@@ -1001,13 +1001,24 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         clear_btn = QPushButton("🧹 Clear All")
         clear_btn.clicked.connect(self.batch_clear_all)
 
-        batch_top_bar.addWidget(add_files_btn)
-        batch_top_bar.addWidget(add_folder_btn)
-        batch_top_bar.addWidget(remove_btn)
-        batch_top_bar.addWidget(clear_btn)
-        batch_top_bar.addSpacing(16)
+        batch_actions_bar.addWidget(add_files_btn)
+        batch_actions_bar.addWidget(add_folder_btn)
+        batch_actions_bar.addWidget(remove_btn)
+        batch_actions_bar.addWidget(clear_btn)
+        batch_actions_bar.addStretch()
 
-        # Batch settings: Defaults for New Files
+        suffix_lbl = QLabel("Output Suffix:")
+        self.batch_suffix_edit = QLineEdit("_3D")
+        self.batch_suffix_edit.setFixedWidth(60)
+        self.batch_suffix_edit.setToolTip("Filename suffix appended to batch outputs (e.g. _3D, [3D], or leave blank).")
+        batch_actions_bar.addWidget(suffix_lbl)
+        batch_actions_bar.addWidget(self.batch_suffix_edit)
+        batch_layout.addLayout(batch_actions_bar)
+
+        # Batch Toolbar - Row 2: Defaults for Newly Added Files
+        batch_defaults_bar = QHBoxLayout()
+        batch_defaults_bar.setSpacing(10)
+
         fmt_lbl = QLabel("Default Format:")
         self.batch_fmt_combo = QComboBox()
         self.batch_fmt_combo.addItems(["3D Matroska (.mkv)", "3D Blu-ray ISO (.iso)"])
@@ -1028,16 +1039,15 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         self.batch_auto_fix_cb.setChecked(False)
         self.batch_auto_fix_cb.stateChanged.connect(self.on_batch_settings_changed)
 
-        batch_top_bar.addWidget(fmt_lbl)
-        batch_top_bar.addWidget(self.batch_fmt_combo)
-        batch_top_bar.addWidget(eng_lbl)
-        batch_top_bar.addWidget(self.batch_eng_combo)
-        batch_top_bar.addWidget(bitrate_lbl)
-        batch_top_bar.addWidget(self.batch_bitrate_combo)
-        batch_top_bar.addWidget(self.batch_auto_fix_cb)
-        batch_top_bar.addStretch()
-
-        batch_layout.addLayout(batch_top_bar)
+        batch_defaults_bar.addWidget(fmt_lbl)
+        batch_defaults_bar.addWidget(self.batch_fmt_combo)
+        batch_defaults_bar.addWidget(eng_lbl)
+        batch_defaults_bar.addWidget(self.batch_eng_combo)
+        batch_defaults_bar.addWidget(bitrate_lbl)
+        batch_defaults_bar.addWidget(self.batch_bitrate_combo)
+        batch_defaults_bar.addWidget(self.batch_auto_fix_cb)
+        batch_defaults_bar.addStretch()
+        batch_layout.addLayout(batch_defaults_bar)
 
         # Table Widget (8 Columns: Detailed Overview & Live Selection)
         self.batch_table = QTableWidget()
@@ -1078,6 +1088,21 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         self.sel_reset_btn.clicked.connect(self.on_selected_job_reset_defaults)
         sel_header_row.addWidget(self.sel_reset_btn)
         sel_box_layout.addLayout(sel_header_row)
+
+        # Row 1: Output Filename & Destination
+        sel_name_row = QHBoxLayout()
+        sel_name_row.setSpacing(8)
+        sel_name_row.addWidget(QLabel("Output File:"))
+        self.sel_name_edit = QLineEdit()
+        self.sel_name_edit.setPlaceholderText("Enter custom output filename (e.g. MyMovie_3D.mkv)...")
+        self.sel_name_edit.textEdited.connect(self.on_selected_job_name_edited)
+        sel_name_row.addWidget(self.sel_name_edit, stretch=1)
+
+        self.sel_browse_out_btn = QPushButton("📁 Browse...")
+        self.sel_browse_out_btn.setToolTip("Select custom output destination or filename for this file.")
+        self.sel_browse_out_btn.clicked.connect(self.on_selected_job_browse_output)
+        sel_name_row.addWidget(self.sel_browse_out_btn)
+        sel_box_layout.addLayout(sel_name_row)
 
         # Row 1: Format, Engine, Audio Output, Auto-Fix
         sel_controls_row = QHBoxLayout()
@@ -1222,6 +1247,8 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         bitrate = bitrates[self.batch_bitrate_combo.currentIndex()]
         auto_fix = self.batch_auto_fix_cb.isChecked()
 
+        suffix = self.batch_suffix_edit.text().strip() if hasattr(self, "batch_suffix_edit") else "_3D"
+
         for p_str in paths:
             p = Path(p_str)
             if any(j.input_file == p for j in self.batch_jobs):
@@ -1235,7 +1262,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
             out_dir = p.parent / "StereoForge_Output"
             out_dir.mkdir(parents=True, exist_ok=True)
             stem = p.stem.replace("_left", "").replace("_Left", "").replace("_L", "")
-            out_file = out_dir / f"{stem}_3D.{output_format}"
+            out_file = out_dir / f"{stem}{suffix}.{output_format}"
 
             job = EncodeJob(
                 input_file=p,
@@ -1263,6 +1290,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         bitrates = [20, 23, 35, 40]
         bitrate = bitrates[self.batch_bitrate_combo.currentIndex()]
         auto_fix = self.batch_auto_fix_cb.isChecked()
+        suffix = self.batch_suffix_edit.text().strip() if hasattr(self, "batch_suffix_edit") else "_3D"
         out_dir = folder_path / "StereoForge_Output"
         out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1277,6 +1305,9 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         )
         for job in scanned:
             if not any(j.input_file == job.input_file for j in self.batch_jobs):
+                if suffix != "_3D":
+                    stem = job.output_file.stem.removesuffix("_3D")
+                    job.output_file = job.output_file.with_name(f"{stem}{suffix}.{output_format}")
                 job._customized = False
                 job.lossless_audio_format = "passthrough"
                 self.batch_jobs.append(job)
@@ -1431,6 +1462,12 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         self.sel_eng_combo.setCurrentIndex(0 if job.engine_mode == "native_mvc" else 1)
         self.sel_auto_fix_cb.setChecked(bool(job.auto_detect_inverted_eyes))
 
+        # Output Filename Edit
+        if hasattr(self, "sel_name_edit"):
+            self.sel_name_edit.blockSignals(True)
+            self.sel_name_edit.setText(job.output_file.name)
+            self.sel_name_edit.blockSignals(False)
+
         self.sel_fmt_combo.blockSignals(False)
         self.sel_bitrate_combo.blockSignals(False)
         self.sel_bitrate_slider.blockSignals(False)
@@ -1449,6 +1486,55 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         custom_tag = "✏️ Custom Overrides Active" if getattr(job, "_customized", False) else "⚙️ Using Batch Defaults"
         self.sel_note_lbl.setText(f"Sidecar: [{fmt_str}] {job.target_bitrate_mbps} Mbps | Audio: {lossless.upper()} ({audio_str}) | {custom_tag}")
 
+    def on_selected_job_name_edited(self, new_name: str):
+        """Allows directly editing and renaming the output filename for the selected batch file."""
+        idx = self.get_selected_batch_job_index()
+        if idx is None:
+            return
+        job = self.batch_jobs[idx]
+        new_name = new_name.strip()
+        if not new_name:
+            return
+        parent_dir = job.output_file.parent
+        job.output_file = parent_dir / new_name
+        job._customized = True
+        job.title = job.output_file.stem.removesuffix("_3D")
+        self.update_batch_table_row(idx)
+        self.update_selected_job_note(job)
+
+    def on_selected_job_browse_output(self):
+        """Allows browsing to select a custom destination folder or filename for this specific file."""
+        idx = self.get_selected_batch_job_index()
+        if idx is None:
+            return
+        job = self.batch_jobs[idx]
+        cur_path = str(job.output_file)
+        is_iso = job.output_file.suffix.lower() == ".iso"
+        filter_str = "3D Blu-ray ISO (*.iso);;All Files (*.*)" if is_iso else "3D Matroska Video (*.mkv);;All Files (*.*)"
+
+        new_file, _ = QFileDialog.getSaveFileName(
+            self,
+            "Select Output Destination and Filename",
+            cur_path,
+            filter_str
+        )
+        if new_file:
+            p = Path(new_file)
+            job.output_file = p
+            job._customized = True
+            job.title = p.stem.removesuffix("_3D")
+            if hasattr(self, "sel_name_edit"):
+                self.sel_name_edit.setText(p.name)
+
+            is_now_iso = p.suffix.lower() == ".iso"
+            self.sel_fmt_combo.blockSignals(True)
+            self.sel_fmt_combo.setCurrentIndex(1 if is_now_iso else 0)
+            self.sel_fmt_combo.blockSignals(False)
+            job.strict_bluray = (is_now_iso or job.target_bitrate_mbps in (23, 40))
+
+            self.update_batch_table_row(idx)
+            self.update_selected_job_note(job)
+
     def on_selected_job_format_changed(self):
         idx = self.get_selected_batch_job_index()
         if idx is None:
@@ -1458,6 +1544,10 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         new_fmt = "mkv" if self.sel_fmt_combo.currentIndex() == 0 else "iso"
         job.output_file = job.output_file.with_suffix(f".{new_fmt}")
         job.strict_bluray = (new_fmt == "iso" or job.target_bitrate_mbps in (23, 40))
+        if hasattr(self, "sel_name_edit"):
+            self.sel_name_edit.blockSignals(True)
+            self.sel_name_edit.setText(job.output_file.name)
+            self.sel_name_edit.blockSignals(False)
         self.update_batch_table_row(idx)
         self.update_selected_job_note(job)
 
@@ -1512,14 +1602,21 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         bitrates = [20, 23, 35, 40]
         bitrate = bitrates[self.batch_bitrate_combo.currentIndex()]
         auto_fix = self.batch_auto_fix_cb.isChecked()
+        suffix = self.batch_suffix_edit.text().strip() if hasattr(self, "batch_suffix_edit") else "_3D"
 
-        job.output_file = job.output_file.with_suffix(f".{output_format}")
+        out_dir = job.input_file.parent / "StereoForge_Output"
+        stem = job.input_file.stem.replace("_left", "").replace("_Left", "").replace("_L", "")
+        job.output_file = out_dir / f"{stem}{suffix}.{output_format}"
+        job.title = None
         job.engine_mode = engine_mode
         job.target_bitrate_mbps = bitrate
         job.auto_detect_inverted_eyes = auto_fix
         job.lossless_audio_format = "passthrough"
         job.custom_audio_streams = None
         job.strict_bluray = (output_format == "iso" or bitrate in (23, 40))
+
+        if hasattr(self, "sel_name_edit"):
+            self.sel_name_edit.setText(job.output_file.name)
 
         self.on_batch_row_selected()
         self.update_batch_table_row(idx)

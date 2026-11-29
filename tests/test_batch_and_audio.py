@@ -709,4 +709,15 @@ def test_batch_queue_per_item_customization_and_selection():
     assert job2.target_bitrate_mbps == 40  # Reverted to top bar default (40 Mbps)
     assert gui.batch_table.item(1, 1).text() == "⏳ Pending"
 
+    # 10. Test Custom Output Filename Editing
+    gui.batch_table.selectRow(0)
+    assert gui.sel_name_edit.text() == "clip1_sbs_3D.mkv"
+    gui.sel_name_edit.setText("My_Custom_3D_Movie.mkv")
+    gui.on_selected_job_name_edited("My_Custom_3D_Movie.mkv")
+    assert job1.output_file.name == "My_Custom_3D_Movie.mkv"
+    assert job1._customized is True
+    assert gui.batch_table.item(0, 7).text() == "My_Custom_3D_Movie.mkv"
+    assert gui.batch_table.item(0, 1).text() == "⏳ Pending ✏️"
+
+
 
