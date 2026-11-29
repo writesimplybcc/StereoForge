@@ -31,6 +31,9 @@ tools/*
 *.lib
 *.exp
 *.dll
+!stereoforge_core/bin/*.dll
+!stereoforge_core/bin/*.so
+!stereoforge_core/bin/*.dylib
 *.pdb
 *.exe
 .vs/

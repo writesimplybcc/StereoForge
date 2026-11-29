@@ -15,10 +15,10 @@ _lib_names = [
 ]
 
 _search_dirs = [
+    Path(__file__).resolve().parent.parent / "bin",
     Path(__file__).resolve().parent.parent / "build" / "Release",
     Path(__file__).resolve().parent.parent / "build",
     Path(__file__).resolve().parent.parent / "build" / "Debug",
-    Path(__file__).resolve().parent.parent / "bin",
     Path(__file__).resolve().parents[2] / "build",
 ]
 
