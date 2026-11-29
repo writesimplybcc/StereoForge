@@ -687,4 +687,26 @@ def test_batch_queue_per_item_customization_and_selection():
     assert job1.target_bitrate_mbps == 20
     assert job2.target_bitrate_mbps == 23
 
+    # 8. Test Interactive Bitrate Slider linked to the selected file
+    gui.batch_table.selectRow(1)
+    gui.sel_bitrate_slider.setValue(28)
+    assert job2.target_bitrate_mbps == 28
+    assert job2._customized is True
+    assert gui.sel_bitrate_combo.currentIndex() == 4  # Custom
+    assert "28 Mbps" in gui.sel_bitrate_val_lbl.text()
+    assert gui.batch_table.item(1, 5).text() == "28 Mbps"
+    assert "✏️" in gui.batch_table.item(1, 1).text()
+    assert "Sidecar:" in gui.sel_note_lbl.text()
+
+    # Selecting preset combo moves slider
+    gui.sel_bitrate_combo.setCurrentIndex(1)  # 23 Mbps (BD-25)
+    assert gui.sel_bitrate_slider.value() == 23
+    assert job2.target_bitrate_mbps == 23
+
+    # 9. Test Reset to Batch Defaults
+    gui.on_selected_job_reset_defaults()
+    assert job2._customized is False
+    assert job2.target_bitrate_mbps == 40  # Reverted to top bar default (40 Mbps)
+    assert gui.batch_table.item(1, 1).text() == "⏳ Pending"
+
 

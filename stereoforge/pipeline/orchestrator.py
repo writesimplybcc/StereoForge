@@ -136,6 +136,30 @@ class StereoForgePipeline:
                 0.07
             )
 
+        # Write job configuration sidecar metadata
+        try:
+            if not job.output_file.parent.exists():
+                job.output_file.parent.mkdir(parents=True, exist_ok=True)
+            sidecar_path = job.output_file.with_name(f"{job.output_file.stem}_stereoforge.json")
+            sidecar_data = {
+                "input_file": str(job.input_file),
+                "right_file": str(job.right_file) if job.right_file else None,
+                "output_file": str(job.output_file),
+                "target_bitrate_mbps": job.target_bitrate_mbps,
+                "engine_mode": job.engine_mode,
+                "lossless_audio_format": job.lossless_audio_format,
+                "strict_bluray": job.strict_bluray,
+                "auto_detect_inverted_eyes": job.auto_detect_inverted_eyes,
+                "custom_audio_streams": job.custom_audio_streams,
+                "customized": getattr(job, "_customized", False),
+                "created_at": time.strftime("%Y-%m-%d %H:%M:%S")
+            }
+            with open(sidecar_path, "w", encoding="utf-8") as sc_f:
+                json.dump(sidecar_data, sc_f, indent=2)
+            report(f"📄 Recorded job configuration sidecar: {sidecar_path.name}", 0.08)
+        except Exception:
+            pass
+
         try:
             # Stage 1: Pass 1 Base View (GPU)
             active_enc = job.hardware_encoder if (job.hardware_encoder and job.hardware_encoder != "auto") else self.base_encoder.encoder

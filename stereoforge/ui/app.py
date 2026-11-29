@@ -1066,11 +1066,20 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         sel_box_layout = QVBoxLayout(self.selected_job_box)
         sel_box_layout.setSpacing(8)
 
+        # Header Row: File Label + Reset Button
+        sel_header_row = QHBoxLayout()
         self.sel_file_lbl = QLabel("No file selected. Click a row in the table above to customize its individual settings.")
         self.sel_file_lbl.setStyleSheet("font-weight: bold; font-size: 11px;")
-        sel_box_layout.addWidget(self.sel_file_lbl)
+        sel_header_row.addWidget(self.sel_file_lbl)
+        sel_header_row.addStretch()
 
-        # Row 1: Format, Bitrate, Audio Output, Engine, Auto-Fix
+        self.sel_reset_btn = QPushButton("🔄 Reset to Batch Defaults")
+        self.sel_reset_btn.setToolTip("Revert this file's individual settings back to the batch top bar defaults.")
+        self.sel_reset_btn.clicked.connect(self.on_selected_job_reset_defaults)
+        sel_header_row.addWidget(self.sel_reset_btn)
+        sel_box_layout.addLayout(sel_header_row)
+
+        # Row 1: Format, Engine, Audio Output, Auto-Fix
         sel_controls_row = QHBoxLayout()
         sel_controls_row.setSpacing(10)
 
@@ -1080,23 +1089,17 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         self.sel_fmt_combo.currentIndexChanged.connect(self.on_selected_job_format_changed)
         sel_controls_row.addWidget(self.sel_fmt_combo)
 
-        sel_controls_row.addWidget(QLabel("Bitrate:"))
-        self.sel_bitrate_combo = QComboBox()
-        self.sel_bitrate_combo.addItems(["20 Mbps (VR)", "23 Mbps (BD-25)", "35 Mbps (Standard)", "40 Mbps (BD-50)"])
-        self.sel_bitrate_combo.currentIndexChanged.connect(self.on_selected_job_bitrate_changed)
-        sel_controls_row.addWidget(self.sel_bitrate_combo)
+        sel_controls_row.addWidget(QLabel("Engine:"))
+        self.sel_eng_combo = QComboBox()
+        self.sel_eng_combo.addItems(["True MVC (stereoforge-core)", "GPU Hardware Turbo"])
+        self.sel_eng_combo.currentIndexChanged.connect(self.on_selected_job_engine_changed)
+        sel_controls_row.addWidget(self.sel_eng_combo)
 
         sel_controls_row.addWidget(QLabel("Audio Output:"))
         self.sel_audio_combo = QComboBox()
         self.sel_audio_combo.addItems(["Passthrough", "DTS-HD MA", "Dolby TrueHD"])
         self.sel_audio_combo.currentIndexChanged.connect(self.on_selected_job_audio_changed)
         sel_controls_row.addWidget(self.sel_audio_combo)
-
-        sel_controls_row.addWidget(QLabel("Engine:"))
-        self.sel_eng_combo = QComboBox()
-        self.sel_eng_combo.addItems(["True MVC (stereoforge-core)", "GPU Hardware Turbo"])
-        self.sel_eng_combo.currentIndexChanged.connect(self.on_selected_job_engine_changed)
-        sel_controls_row.addWidget(self.sel_eng_combo)
 
         self.sel_auto_fix_cb = QCheckBox("Auto-Fix Inverted")
         self.sel_auto_fix_cb.stateChanged.connect(self.on_selected_job_auto_fix_changed)
@@ -1105,7 +1108,39 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         sel_controls_row.addStretch()
         sel_box_layout.addLayout(sel_controls_row)
 
-        # Row 2: Action Buttons (Audio Reordering & 3D Preview)
+        # Row 2: Bitrate Preset, Interactive Slider & Live Left/Right Allocation
+        sel_bitrate_row = QHBoxLayout()
+        sel_bitrate_row.setSpacing(10)
+
+        sel_bitrate_row.addWidget(QLabel("Bitrate Preset:"))
+        self.sel_bitrate_combo = QComboBox()
+        self.sel_bitrate_combo.addItems([
+            "20 Mbps (VR & Streaming)",
+            "23 Mbps (BD-25 Standard)",
+            "35 Mbps (Standard HQ)",
+            "40 Mbps (BD-50 Max VBV)",
+            "Custom Bitrate"
+        ])
+        self.sel_bitrate_combo.currentIndexChanged.connect(self.on_selected_job_bitrate_combo_changed)
+        sel_bitrate_row.addWidget(self.sel_bitrate_combo)
+
+        sel_bitrate_row.addWidget(QLabel("Slider:"))
+        self.sel_bitrate_slider = QSlider(Qt.Horizontal)
+        self.sel_bitrate_slider.setRange(10, 60)
+        self.sel_bitrate_slider.setValue(35)
+        self.sel_bitrate_slider.setTickPosition(QSlider.TicksBelow)
+        self.sel_bitrate_slider.setTickInterval(5)
+        self.sel_bitrate_slider.valueChanged.connect(self.on_selected_job_bitrate_slider_changed)
+        sel_bitrate_row.addWidget(self.sel_bitrate_slider, stretch=2)
+
+        self.sel_bitrate_val_lbl = QLabel("35 Mbps (Left: 24.5 Mbps | Right: 10.5 Mbps)")
+        self.sel_bitrate_val_lbl.setFont(QFont("Segoe UI", 9, QFont.Bold))
+        self.sel_bitrate_val_lbl.setStyleSheet("min-width: 230px;")
+        sel_bitrate_row.addWidget(self.sel_bitrate_val_lbl)
+
+        sel_box_layout.addLayout(sel_bitrate_row)
+
+        # Row 3: Action Buttons (Audio Reordering & 3D Preview) + Sidecar / Summary Note
         sel_actions_row = QHBoxLayout()
         sel_actions_row.setSpacing(8)
 
@@ -1120,7 +1155,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         sel_actions_row.addWidget(self.sel_preview_btn)
 
         self.sel_note_lbl = QLabel("")
-        self.sel_note_lbl.setStyleSheet("color: #64748B; font-size: 11px; font-style: italic;")
+        self.sel_note_lbl.setStyleSheet("color: #475569; font-size: 11px; padding: 3px 8px; border-radius: 4px;")
         sel_actions_row.addWidget(self.sel_note_lbl, stretch=1)
 
         sel_box_layout.addLayout(sel_actions_row)
@@ -1316,6 +1351,9 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         if not (0 <= row < len(self.batch_jobs)):
             return
         job = self.batch_jobs[row]
+        it_status = self.batch_table.item(row, 1)
+        if it_status and "Pending" in it_status.text():
+            it_status.setText("⏳ Pending ✏️" if getattr(job, "_customized", False) else "⏳ Pending")
         it_aud = self.batch_table.item(row, 4)
         if it_aud:
             it_aud.setText(self.format_job_audio_desc(job))
@@ -1350,10 +1388,12 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
 
         job = self.batch_jobs[idx]
         self.selected_job_box.setEnabled(True)
-        self.sel_file_lbl.setText(f"Editing Job #{idx+1:02d}: {job.input_file.name}")
+        custom_tag = " [Customized]" if getattr(job, "_customized", False) else " [Batch Defaults]"
+        self.sel_file_lbl.setText(f"Editing Job #{idx+1:02d}: {job.input_file.name}{custom_tag}")
 
         self.sel_fmt_combo.blockSignals(True)
         self.sel_bitrate_combo.blockSignals(True)
+        self.sel_bitrate_slider.blockSignals(True)
         self.sel_audio_combo.blockSignals(True)
         self.sel_eng_combo.blockSignals(True)
         self.sel_auto_fix_cb.blockSignals(True)
@@ -1361,11 +1401,24 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         is_iso = job.output_file.suffix.lower() == ".iso"
         self.sel_fmt_combo.setCurrentIndex(1 if is_iso else 0)
 
-        bitrates = [20, 23, 35, 40]
-        b_idx = 2
-        if job.target_bitrate_mbps in bitrates:
-            b_idx = bitrates.index(job.target_bitrate_mbps)
-        self.sel_bitrate_combo.setCurrentIndex(b_idx)
+        # Bitrate Slider & Combo
+        val = job.target_bitrate_mbps
+        val_clamped = max(10, min(60, val))
+        self.sel_bitrate_slider.setValue(val_clamped)
+        left = val_clamped * 0.70
+        right = val_clamped * 0.30
+        self.sel_bitrate_val_lbl.setText(f"{val_clamped} Mbps (Left: {left:.1f} | Right: {right:.1f})")
+
+        if val == 20:
+            self.sel_bitrate_combo.setCurrentIndex(0)
+        elif val == 23:
+            self.sel_bitrate_combo.setCurrentIndex(1)
+        elif val == 35:
+            self.sel_bitrate_combo.setCurrentIndex(2)
+        elif val == 40:
+            self.sel_bitrate_combo.setCurrentIndex(3)
+        else:
+            self.sel_bitrate_combo.setCurrentIndex(4)  # Custom
 
         lossless = getattr(job, "lossless_audio_format", "passthrough")
         if lossless == "dtshd-ma":
@@ -1380,6 +1433,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
 
         self.sel_fmt_combo.blockSignals(False)
         self.sel_bitrate_combo.blockSignals(False)
+        self.sel_bitrate_slider.blockSignals(False)
         self.sel_audio_combo.blockSignals(False)
         self.sel_eng_combo.blockSignals(False)
         self.sel_auto_fix_cb.blockSignals(False)
@@ -1390,9 +1444,10 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         is_iso = job.output_file.suffix.lower() == ".iso"
         lossless = getattr(job, "lossless_audio_format", "passthrough")
         custom_cnt = len(job.custom_audio_streams) if job.custom_audio_streams else 0
-        audio_str = f"{custom_cnt} custom track(s)" if custom_cnt > 0 else "default track priority"
+        audio_str = f"custom order ({custom_cnt} trk)" if custom_cnt > 0 else "source default"
         fmt_str = "3D Blu-ray ISO" if is_iso else "3D Matroska (MKV)"
-        self.sel_note_lbl.setText(f"Target: {fmt_str} | Bitrate: {job.target_bitrate_mbps} Mbps | Audio: {lossless.upper()} ({audio_str})")
+        custom_tag = "✏️ Custom Overrides Active" if getattr(job, "_customized", False) else "⚙️ Using Batch Defaults"
+        self.sel_note_lbl.setText(f"Sidecar: [{fmt_str}] {job.target_bitrate_mbps} Mbps | Audio: {lossless.upper()} ({audio_str}) | {custom_tag}")
 
     def on_selected_job_format_changed(self):
         idx = self.get_selected_batch_job_index()
@@ -1406,17 +1461,68 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         self.update_batch_table_row(idx)
         self.update_selected_job_note(job)
 
-    def on_selected_job_bitrate_changed(self):
+    def on_selected_job_bitrate_slider_changed(self, val: int):
         idx = self.get_selected_batch_job_index()
         if idx is None:
             return
         job = self.batch_jobs[idx]
         job._customized = True
-        bitrates = [20, 23, 35, 40]
-        job.target_bitrate_mbps = bitrates[self.sel_bitrate_combo.currentIndex()]
-        job.strict_bluray = (job.output_file.suffix.lower() == ".iso" or job.target_bitrate_mbps in (23, 40))
+        job.target_bitrate_mbps = val
+        job.strict_bluray = (job.output_file.suffix.lower() == ".iso" or val in (23, 40))
+
+        left = val * 0.70
+        right = val * 0.30
+        self.sel_bitrate_val_lbl.setText(f"{val} Mbps (Left: {left:.1f} | Right: {right:.1f})")
+
+        # Sync Preset Combo without recursion
+        self.sel_bitrate_combo.blockSignals(True)
+        if val == 20:
+            self.sel_bitrate_combo.setCurrentIndex(0)
+        elif val == 23:
+            self.sel_bitrate_combo.setCurrentIndex(1)
+        elif val == 35:
+            self.sel_bitrate_combo.setCurrentIndex(2)
+        elif val == 40:
+            self.sel_bitrate_combo.setCurrentIndex(3)
+        else:
+            self.sel_bitrate_combo.setCurrentIndex(4)  # Custom
+        self.sel_bitrate_combo.blockSignals(False)
+
         self.update_batch_table_row(idx)
         self.update_selected_job_note(job)
+
+    def on_selected_job_bitrate_combo_changed(self, c_idx: int):
+        idx = self.get_selected_batch_job_index()
+        if idx is None:
+            return
+        bitrate_map = {0: 20, 1: 23, 2: 35, 3: 40}
+        if c_idx in bitrate_map:
+            val = bitrate_map[c_idx]
+            self.sel_bitrate_slider.setValue(val)
+
+    def on_selected_job_reset_defaults(self):
+        idx = self.get_selected_batch_job_index()
+        if idx is None:
+            return
+        job = self.batch_jobs[idx]
+        job._customized = False
+
+        output_format = "mkv" if self.batch_fmt_combo.currentIndex() == 0 else "iso"
+        engine_mode = "native_mvc" if self.batch_eng_combo.currentIndex() == 0 else "gpu_turbo"
+        bitrates = [20, 23, 35, 40]
+        bitrate = bitrates[self.batch_bitrate_combo.currentIndex()]
+        auto_fix = self.batch_auto_fix_cb.isChecked()
+
+        job.output_file = job.output_file.with_suffix(f".{output_format}")
+        job.engine_mode = engine_mode
+        job.target_bitrate_mbps = bitrate
+        job.auto_detect_inverted_eyes = auto_fix
+        job.lossless_audio_format = "passthrough"
+        job.custom_audio_streams = None
+        job.strict_bluray = (output_format == "iso" or bitrate in (23, 40))
+
+        self.on_batch_row_selected()
+        self.update_batch_table_row(idx)
 
     def on_selected_job_audio_changed(self):
         idx = self.get_selected_batch_job_index()
@@ -1508,7 +1614,8 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
             idx_item.setTextAlignment(Qt.AlignCenter)
             self.batch_table.setItem(row, 0, idx_item)
 
-            status_item = QTableWidgetItem("⏳ Pending")
+            status_text = "⏳ Pending ✏️" if getattr(job, "_customized", False) else "⏳ Pending"
+            status_item = QTableWidgetItem(status_text)
             status_item.setTextAlignment(Qt.AlignCenter)
             self.batch_table.setItem(row, 1, status_item)
 
@@ -1789,13 +1896,19 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
                 padding: 4px 6px;
                 border: none;
             }}
+            QTableWidget::item:hover {{
+                background-color: {theme['border']};
+                color: {theme['text']};
+            }}
             QTableWidget::item:selected {{
                 background-color: {theme['accent']};
                 color: {theme['btn_text']};
                 font-weight: bold;
             }}
-            QTableWidget::item:hover {{
-                background-color: {theme['input_bg']};
+            QTableWidget::item:selected:hover {{
+                background-color: {theme['accent_hover']};
+                color: {theme['btn_text']};
+                font-weight: bold;
             }}
             QHeaderView::section {{
                 background-color: {theme['input_bg']};
