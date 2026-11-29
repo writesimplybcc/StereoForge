@@ -16,6 +16,7 @@ echo "=========================================================="
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR"
 mkdir -p "$STAGE_DIR/tools"
+cp "$REPO_ROOT/tools/download_tools.py" "$STAGE_DIR/tools/" 2>/dev/null || true
 
 # Copy python package
 cp -R "$REPO_ROOT/stereoforge" "$STAGE_DIR/"
