@@ -109,6 +109,14 @@ def main():
     print("=" * 60)
     print("  StereoForge Portable Tools Setup")
     print("=" * 60)
+    import platform
+    if platform.system() != "Windows":
+        print("ℹ️ Note: This automated tool downloader fetches pre-compiled Windows x64 binaries.")
+        print("  On macOS: install dependencies via Homebrew (brew install mkvtoolnix ffmpeg).")
+        print("  On Linux: install dependencies via apt (sudo apt install mkvtoolnix ffmpeg).")
+        print("=" * 60)
+        return 0
+
     download_tsmuxer()
     download_subwoofa()
     verify_tools()
