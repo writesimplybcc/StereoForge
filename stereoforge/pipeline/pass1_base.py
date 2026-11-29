@@ -20,10 +20,17 @@ def test_h264_encoder(ffmpeg_bin: str, encoder: str) -> bool:
     """Tests if a candidate encoder can successfully initialize on the physical GPU hardware."""
     try:
         res = subprocess.run(
-            [ffmpeg_bin, "-y", "-f", "lavfi", "-i", "color=size=64x64:rate=1", "-vframes", "1", "-c:v", encoder, "-f", "null", "-"],
+            [
+                ffmpeg_bin, "-y",
+                "-f", "lavfi", "-i", "color=c=black:s=256x256:r=24",
+                "-vframes", "1",
+                "-pix_fmt", "yuv420p",
+                "-c:v", encoder,
+                "-f", "null", "-"
+            ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=2.0
+            timeout=5.0
         )
         return res.returncode == 0
     except Exception:
@@ -45,25 +52,51 @@ def detect_best_h264_encoder(ffmpeg_bin: str = "ffmpeg") -> str:
         return "libx264"
 
     # Priority order with actual hardware functional verification:
-    # 1. Nvidia NVENC (Windows / Linux x86_64)
-    # 2. Apple VideoToolbox (macOS Apple Silicon M1-M4 & Intel)
-    # 3. Intel QuickSync / QSV (Windows / Linux)
-    # 4. AMD AMF (Windows / Linux)
-    # 5. VAAPI (Linux x86_64 / Linux ARM64)
-    # 6. Windows MediaFoundation (Windows ARM64 / Windows x64)
-    # 7. CPU fallback: libx264 (universal, AVX2/AVX-512/ARM NEON)
+    # 1. Nvidia NVENC (Windows / Linux x86_64) - dedicated NVENC silicon
+    # 2. Apple VideoToolbox (macOS Apple Silicon M1-M4 & Intel) - dedicated Apple Media Engine
+    # 3. Intel QuickSync / QSV (Windows / Linux) - dedicated QSV silicon
+    # 4. AMD AMF (Windows / Linux) - dedicated VCN silicon
+    # 5. VAAPI (Linux x86_64 / Linux ARM64) - hardware VAAPI
+    # 6. Universal CPU fallback: libx264 (AVX2/AVX-512/ARM NEON)
+    # Note: h264_mf (Windows Media Foundation) is intentionally excluded as it falls back to CPU software.
     candidates = [
         "h264_nvenc",
         "h264_videotoolbox",
         "h264_qsv",
         "h264_amf",
-        "h264_vaapi",
-        "h264_mf"
+        "h264_vaapi"
     ]
     for enc in candidates:
         if enc in out and test_h264_encoder(ffmpeg_bin, enc):
             return enc
     return "libx264"
+
+
+def get_available_h264_encoders(ffmpeg_bin: str = "ffmpeg") -> list[tuple[str, str]]:
+    """Returns list of (encoder_name, display_label) for all verified working encoders on this system."""
+    available = []
+    try:
+        res = subprocess.run([ffmpeg_bin, "-encoders"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
+        out = res.stdout
+    except Exception:
+        return [("libx264", "💻 CPU Software (libx264 AVX2/NEON)")]
+
+    encoder_map = [
+        ("h264_nvenc", "⚡ NVIDIA NVENC (Hardware GPU)"),
+        ("h264_videotoolbox", "⚡ Apple VideoToolbox (Hardware GPU)"),
+        ("h264_qsv", "⚡ Intel QuickSync (Hardware GPU)"),
+        ("h264_amf", "⚡ AMD AMF (Hardware GPU)"),
+        ("h264_vaapi", "⚡ Linux VA-API (Hardware GPU)"),
+        ("libx264", "💻 CPU Software (libx264 AVX2/NEON)")
+    ]
+
+    for enc, label in encoder_map:
+        if (enc == "libx264" or enc in out) and test_h264_encoder(ffmpeg_bin, enc):
+            available.append((enc, label))
+
+    if not available:
+        available.append(("libx264", "💻 CPU Software (libx264 AVX2/NEON)"))
+    return available
 
 
 def get_h264_encoder_options(
@@ -115,9 +148,11 @@ class BaseViewEncoder:
         bitrate_kbps: int = 25000,
         strict_bluray: bool = True,
         swap_eyes: bool = False,
-        progress_cb: Optional[Callable[[int, int], None]] = None
+        progress_cb: Optional[Callable[[int, int], None]] = None,
+        encoder_override: Optional[str] = None
     ) -> FrameManifest:
         """Encodes the Left Eye (Base View) and generates the frame manifest."""
+        chosen_encoder = encoder_override if encoder_override and encoder_override != "auto" else self.encoder
         left_filter, _ = IngestionEngine.get_filter_chains(profile, swap_eyes=swap_eyes)
 
         manifest = FrameManifest(
@@ -144,14 +179,14 @@ class BaseViewEncoder:
             "-vf", left_filter,
             "-pix_fmt", "yuv420p",
         ])
-        cmd.extend(get_h264_encoder_options(self.encoder, bitrate_kbps, strict_bluray=strict_bluray))
+        cmd.extend(get_h264_encoder_options(chosen_encoder, bitrate_kbps, strict_bluray=strict_bluray))
         cmd.extend([
             "-an",  # Strip audio (audio is copied separately during muxing)
             "-f", "h264",
             str(output_base_264)
         ])
 
-        print(f"[StereoForge] Pass 1 Base View encoding with {self.encoder}...")
+        print(f"[StereoForge] Pass 1 Base View encoding with {chosen_encoder}...")
         process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         _, stderr_data = process.communicate()
 

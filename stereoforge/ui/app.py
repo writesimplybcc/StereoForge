@@ -25,7 +25,7 @@ except ImportError:
 from stereoforge import __version__
 from stereoforge.pipeline.orchestrator import StereoForgePipeline, EncodeJob, BatchProgress, JobResult
 from stereoforge.pipeline.ingest import IngestionEngine, StereoFormat, find_matching_eye_file, MediaProfile
-from stereoforge.pipeline.pass1_base import detect_best_h264_encoder
+from stereoforge.pipeline.pass1_base import detect_best_h264_encoder, get_available_h264_encoders
 from stereoforge.pipeline.muxer import find_tsmuxer, find_subwoofa
 from stereoforge.pipeline.burner import OpticalDrive, DiscMediaAdvisor, detect_optical_drives, BurnerEngine
 from stereoforge.pipeline.chapters import Chapter, extract_chapters
@@ -749,6 +749,14 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         ])
         engine_row.addWidget(self.engine_mode_combo, stretch=1)
         set_layout.addLayout(engine_row)
+
+        hw_row = QHBoxLayout()
+        hw_row.addWidget(QLabel("GPU Hardware:"))
+        self.hw_encoder_combo = QComboBox()
+        self.populate_hardware_encoders()
+        self.hw_encoder_combo.currentIndexChanged.connect(self.on_hw_encoder_changed)
+        hw_row.addWidget(self.hw_encoder_combo, stretch=1)
+        set_layout.addLayout(hw_row)
 
         opts_row = QHBoxLayout()
         self.auto_fix_inverted_cb = QCheckBox("Auto-Fix Inverted Eyes")
@@ -1715,6 +1723,31 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
                     return
         self.on_audio_output_changed()
 
+    def populate_hardware_encoders(self):
+        """Discovers verified hardware GPU encoders and populates the selector."""
+        encoders = get_available_h264_encoders()
+        self.hw_encoder_combo.blockSignals(True)
+        self.hw_encoder_combo.clear()
+        best_enc = detect_best_h264_encoder()
+        for enc, label in encoders:
+            is_best = (enc == best_enc)
+            prefix = "⭐ " if is_best else ""
+            self.hw_encoder_combo.addItem(f"{prefix}{label}", userData=enc)
+            if is_best:
+                self.hw_encoder_combo.setCurrentIndex(self.hw_encoder_combo.count() - 1)
+        self.hw_encoder_combo.blockSignals(False)
+
+    def on_hw_encoder_changed(self):
+        """Updates top bar GPU status indicator when hardware encoder selection changes."""
+        enc = self.hw_encoder_combo.currentData()
+        if enc:
+            badge = f"⚡ GPU: {enc.upper()} Active" if enc != "libx264" else "💻 CPU: libx264"
+            self.gpu_status_lbl.setText(badge)
+            color = "#16A34A" if enc != "libx264" else "#64748B"
+            bg = "rgba(34, 197, 94, 0.15)" if enc != "libx264" else "rgba(100, 116, 139, 0.15)"
+            border = "rgba(34, 197, 94, 0.3)" if enc != "libx264" else "rgba(100, 116, 139, 0.3)"
+            self.gpu_status_lbl.setStyleSheet(f"background: {bg}; color: {color}; font-weight: bold; font-size: 11px; padding: 4px 10px; border-radius: 6px; border: 1px solid {border};")
+
     def browse_right_file(self):
         path, _ = QFileDialog.getOpenFileName(
             self,
@@ -1887,7 +1920,8 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
             chapter_interval_minutes=chap_interval,
             lossless_audio_format=selected_lossless,
             selected_audio_track=selected_track,
-            custom_audio_streams=self.current_audio_streams if self.current_audio_streams else None
+            custom_audio_streams=self.current_audio_streams if self.current_audio_streams else None,
+            hardware_encoder=self.hw_encoder_combo.currentData()
         )
 
         self.start_btn.setEnabled(False)

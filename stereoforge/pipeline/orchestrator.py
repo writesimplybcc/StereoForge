@@ -37,6 +37,7 @@ class EncodeJob:
     lossless_audio_format: str = "dtshd-ma"  # "passthrough", "dtshd-ma", or "truehd"
     selected_audio_track: Optional[int] = None  # None = all tracks, int = specific track index
     custom_audio_streams: Optional[List[Dict[str, Any]]] = None  # Reordered / filtered audio tracks
+    hardware_encoder: Optional[str] = None  # "h264_nvenc", "h264_qsv", "h264_amf", "h264_videotoolbox", "libx264"
 
 
 @dataclass
@@ -137,14 +138,16 @@ class StereoForgePipeline:
 
         try:
             # Stage 1: Pass 1 Base View (GPU)
-            report(f"Pass 1: Encoding Left Eye ({base_kbps} kbps on {self.base_encoder.encoder})...", 0.10)
+            active_enc = job.hardware_encoder if (job.hardware_encoder and job.hardware_encoder != "auto") else self.base_encoder.encoder
+            report(f"Pass 1: Encoding Left Eye ({base_kbps} kbps on {active_enc})...", 0.10)
             manifest = self.base_encoder.encode(
                 profile=profile,
                 output_base_264=base_264,
                 output_manifest_json=manifest_json,
                 bitrate_kbps=base_kbps,
                 strict_bluray=job.strict_bluray,
-                swap_eyes=job.swap_eyes
+                swap_eyes=job.swap_eyes,
+                encoder_override=active_enc
             )
 
             # Stage 2: Pass 2 Dependent View

@@ -389,6 +389,13 @@ def test_cross_platform_assets_and_scripts():
     x264_opts = get_h264_encoder_options("libx264", bitrate_kbps=28000, strict_bluray=True)
     assert "libx264" in x264_opts and "-level:v" in x264_opts and "4.1" in x264_opts
 
+    # 4. Verify GPU encoder detection excludes h264_mf software wrapper
+    from stereoforge.pipeline.pass1_base import detect_best_h264_encoder, get_available_h264_encoders
+    best_enc = detect_best_h264_encoder()
+    assert best_enc != "h264_mf", "h264_mf is a Windows CPU software MFT and must never be chosen as GPU hardware encoder!"
+    all_encs = get_available_h264_encoders()
+    assert not any(enc == "h264_mf" for enc, _ in all_encs)
+
 
 if __name__ == "__main__":
     test_frame_manifest_serialization()
