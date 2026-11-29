@@ -648,6 +648,16 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         chap_row.addWidget(self.chapter_mode_combo, stretch=1)
         out_layout.addLayout(chap_row)
 
+        audio_row = QHBoxLayout()
+        audio_row.addWidget(QLabel("Lossless Audio:"))
+        self.lossless_audio_combo = QComboBox()
+        self.lossless_audio_combo.addItems([
+            "DTS-HD Master Audio (Recommended for 3D Blu-ray)",
+            "Dolby TrueHD (Generic Bitstream)"
+        ])
+        audio_row.addWidget(self.lossless_audio_combo, stretch=1)
+        out_layout.addLayout(audio_row)
+
         left_layout.addWidget(output_box)
         left_layout.addStretch()
 
@@ -1493,6 +1503,8 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         else:
             chap_interval = None
 
+        selected_lossless = "truehd" if self.lossless_audio_combo.currentIndex() == 1 else "dtshd-ma"
+
         job = EncodeJob(
             input_file=self.input_file,
             right_file=right_input,
@@ -1504,7 +1516,8 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
             layout_override=layout_override,
             auto_detect_inverted_eyes=self.auto_fix_inverted_cb.isChecked(),
             engine_mode=selected_engine,
-            chapter_interval_minutes=chap_interval
+            chapter_interval_minutes=chap_interval,
+            lossless_audio_format=selected_lossless
         )
 
         self.start_btn.setEnabled(False)

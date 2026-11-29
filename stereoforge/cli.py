@@ -18,7 +18,8 @@ def scan_batch_jobs(
     strict_bluray: bool = False,
     swap_eyes: bool = False,
     auto_detect_inverted_eyes: bool = True,
-    engine_mode: str = "native_mvc"
+    engine_mode: str = "native_mvc",
+    lossless_audio_format: str = "dtshd-ma"
 ) -> List[EncodeJob]:
     """Scans a directory for 3D video files and constructs EncodeJobs, auto-pairing dual files."""
     valid_extensions = {".mp4", ".mkv", ".mov", ".avi", ".mts", ".m2ts", ".ts"}
@@ -51,7 +52,8 @@ def scan_batch_jobs(
                 swap_eyes=swap_eyes,
                 layout_override=StereoFormat.DUAL_FILES,
                 auto_detect_inverted_eyes=auto_detect_inverted_eyes,
-                engine_mode=engine_mode
+                engine_mode=engine_mode,
+                lossless_audio_format=lossless_audio_format
             ))
         else:
             # Check if this file is a solitary right eye file whose left partner is missing
@@ -71,7 +73,8 @@ def scan_batch_jobs(
                 strict_bluray=strict_bluray,
                 swap_eyes=swap_eyes,
                 auto_detect_inverted_eyes=auto_detect_inverted_eyes,
-                engine_mode=engine_mode
+                engine_mode=engine_mode,
+                lossless_audio_format=lossless_audio_format
             ))
 
     return jobs
@@ -112,6 +115,12 @@ def main():
         help="Encoding engine mode: 'native_mvc' (default: True space-saving MVC inter-view injection) or 'gpu_turbo' (fast GPU simulcast)"
     )
     parser.add_argument("--title", type=str, help="Optional container title metadata")
+    parser.add_argument(
+        "--lossless-audio",
+        choices=["dtshd-ma", "truehd"],
+        default="dtshd-ma",
+        help="Lossless audio codec when authoring Blu-ray / ISO with Subwoofa (default: dtshd-ma)"
+    )
     parser.add_argument("--strict-bluray", action="store_true", help="Enforce physical Blu-ray VBV buffer limits (max 40 Mbps)")
     parser.add_argument("--dry-run", action="store_true", help="Probe and display planned encode jobs without executing")
 
@@ -148,7 +157,8 @@ def main():
             strict_bluray=strict_bd,
             swap_eyes=args.swap_eyes,
             auto_detect_inverted_eyes=args.check_parity,
-            engine_mode=args.engine
+            engine_mode=args.engine,
+            lossless_audio_format=args.lossless_audio
         )
 
         if not jobs:
@@ -224,7 +234,8 @@ def main():
         swap_eyes=args.swap_eyes,
         title=args.title,
         auto_detect_inverted_eyes=args.check_parity,
-        engine_mode=args.engine
+        engine_mode=args.engine,
+        lossless_audio_format=args.lossless_audio
     )
 
     if args.dry_run:

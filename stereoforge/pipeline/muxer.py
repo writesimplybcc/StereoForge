@@ -451,7 +451,8 @@ class MuxerEngine:
         fps: str = "23.976",
         is_iso: bool = True,
         chapters: Optional[List[Chapter]] = None,
-        chapter_interval_minutes: int = 5
+        chapter_interval_minutes: int = 5,
+        lossless_audio_format: str = "dtshd-ma"
     ) -> bool:
         """Generates a tsMuxeR meta script and authors a 3D Blu-ray structure or ISO.
 
@@ -535,26 +536,31 @@ class MuxerEngine:
                         a_str = str(temp_file).replace("\\", "/")
                         meta_lines.append(f'A_EAC3, "{a_str}"{lang_param}')
                     elif codec in ("flac", "pcm_s16le", "pcm_s24le", "pcm_s32le", "wav", "alac") and self.is_subwoofa_available():
-                        # Encode lossless audio directly to DTS-HD Master Audio using bundled Subwoofa
-                        print(f"[StereoForge] Encoding lossless DTS-HD Master Audio (track {a_idx}) via Subwoofa...")
-                        temp_dtshd = output_dir_or_iso.parent / f"temp_tsmuxer_audio_{a_idx}.dtshd"
+                        is_thd = (lossless_audio_format.lower() in ("truehd", "thd"))
+                        target_stream = "truehd" if is_thd else "dtshd-ma"
+                        ext = ".thd" if is_thd else ".dtshd"
+                        ts_tag = "A_TRUE-HD" if is_thd else "A_DTS"
+                        codec_label = "Dolby TrueHD" if is_thd else "DTS-HD Master Audio"
+
+                        print(f"[StereoForge] Encoding lossless {codec_label} (track {a_idx}) via Subwoofa...")
+                        temp_out_audio = output_dir_or_iso.parent / f"temp_tsmuxer_audio_{a_idx}{ext}"
                         channels = a_info.get("channels", 2)
                         sr = a_info.get("sample_rate")
 
                         ok, err_msg = self.encode_lossless_audio_subwoofa(
                             audio_source_path=audio_source_path,
-                            output_file=temp_dtshd,
+                            output_file=temp_out_audio,
                             audio_index=a_idx,
                             channels=channels,
                             sample_rate=sr,
-                            stream_type="dtshd-ma",
+                            stream_type=target_stream,
                             temp_tracker=temp_audio_files
                         )
 
                         if ok:
-                            temp_audio_files.append(temp_dtshd)
-                            a_str = str(temp_dtshd).replace("\\", "/")
-                            meta_lines.append(f'A_DTS, "{a_str}"{lang_param}')
+                            temp_audio_files.append(temp_out_audio)
+                            a_str = str(temp_out_audio).replace("\\", "/")
+                            meta_lines.append(f'{ts_tag}, "{a_str}"{lang_param}')
                         else:
                             print(f"[StereoForge] Subwoofa error: {err_msg}. Falling back to Blu-ray standard LPCM...")
                             temp_file = output_dir_or_iso.parent / f"temp_tsmuxer_audio_{a_idx}.wav"

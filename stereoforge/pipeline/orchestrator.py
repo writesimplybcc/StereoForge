@@ -34,6 +34,7 @@ class EncodeJob:
     auto_detect_inverted_eyes: bool = False
     engine_mode: str = "native_mvc"  # "native_mvc" (default) or "gpu_turbo"
     chapter_interval_minutes: Optional[int] = 5
+    lossless_audio_format: str = "dtshd-ma"  # "dtshd-ma" (default) or "truehd"
 
 
 @dataclass
@@ -175,7 +176,8 @@ class StereoForgePipeline:
                     audio_streams=profile.audio_streams,
                     subtitle_streams=profile.subtitle_streams,
                     fps=str(round(profile.fps, 3)),
-                    chapter_interval_minutes=job.chapter_interval_minutes if job.chapter_interval_minutes is not None else 5
+                    chapter_interval_minutes=job.chapter_interval_minutes if job.chapter_interval_minutes is not None else 5,
+                    lossless_audio_format=job.lossless_audio_format
                 )
             else:
                 report("Muxing: Packaging 3D stereoscopic Matroska (.mkv) with mkvmerge...", 0.85)
