@@ -116,10 +116,24 @@ def main():
     )
     parser.add_argument("--title", type=str, help="Optional container title metadata")
     parser.add_argument(
+        "--audio-track",
+        type=int,
+        default=None,
+        help="Audio stream index to extract/mux (default: all tracks)"
+    )
+    parser.add_argument(
+        "--audio-output",
+        dest="lossless_audio",
+        choices=["passthrough", "dtshd-ma", "truehd", "lpcm"],
+        default="passthrough",
+        help="Target audio output mode: 'passthrough' (default), 'dtshd-ma' (encode via Subwoofa), or 'truehd' (encode via Subwoofa)"
+    )
+    parser.add_argument(
         "--lossless-audio",
-        choices=["dtshd-ma", "truehd", "lpcm", "passthrough"],
-        default="dtshd-ma",
-        help="Audio handling for uncompressed LPCM / WAV tracks when authoring Blu-ray / ISO: 'dtshd-ma' (encode via Subwoofa), 'truehd' (encode via Subwoofa), or 'lpcm' / 'passthrough' (keep uncompressed Blu-ray LPCM). Encoded bitstreams (AC-3, DTS, TrueHD) always pass through bit-perfect. (default: dtshd-ma)"
+        dest="lossless_audio",
+        choices=["passthrough", "dtshd-ma", "truehd", "lpcm"],
+        default="passthrough",
+        help="Alias for --audio-output"
     )
     parser.add_argument("--strict-bluray", action="store_true", help="Enforce physical Blu-ray VBV buffer limits (max 40 Mbps)")
     parser.add_argument("--dry-run", action="store_true", help="Probe and display planned encode jobs without executing")
@@ -235,7 +249,8 @@ def main():
         title=args.title,
         auto_detect_inverted_eyes=args.check_parity,
         engine_mode=args.engine,
-        lossless_audio_format=args.lossless_audio
+        lossless_audio_format=args.lossless_audio,
+        selected_audio_track=args.audio_track
     )
 
     if args.dry_run:

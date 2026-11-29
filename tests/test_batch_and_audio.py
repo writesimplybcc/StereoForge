@@ -433,3 +433,80 @@ def test_subwoofa_stderr_reporting_on_failure():
             assert ok is False
             assert "channel count exceeds maximum allowed" in err
 
+
+def test_audio_input_and_output_ui_logic():
+    """Verifies Audio Input single-vs-multiple display and Audio Output default selection logic."""
+    import os
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PySide6.QtWidgets import QApplication
+    from stereoforge.ui.app import StereoForgeWindow
+    from stereoforge.pipeline.ingest import MediaProfile, StereoFormat
+
+    app = QApplication.instance() or QApplication([])
+    gui = StereoForgeWindow()
+
+    # 1. Output Dropdown options verification
+    out_items = [gui.audio_output_combo.itemText(i) for i in range(gui.audio_output_combo.count())]
+    assert out_items == ["Passthrough", "DTS-HD MA", "Dolby TrueHD"]
+
+    def make_prof(streams):
+        return MediaProfile(
+            path=Path("sample.mp4"),
+            width=1920, height=1080, fps=24.0, fps_str="24", duration=100.0,
+            codec="h264", pix_fmt="yuv420p", is_10bit=False, is_hdr=False,
+            stereo_format=StereoFormat.HALF_SBS,
+            audio_tracks=len(streams), subtitle_tracks=0,
+            audio_streams=streams
+        )
+
+    # 2. Case: Single Non-LPCM audio input (e.g. AC-3 5.1)
+    prof_single_ac3 = make_prof([
+        {"audio_index": 0, "codec": "ac3", "channels": 6, "sample_rate": 48000, "language": "eng"}
+    ])
+    gui.update_audio_ui(prof_single_ac3)
+    # Single audio track: NO dropdown menu (hidden), label is shown (not hidden)
+    assert gui.audio_input_combo.isHidden() is True
+    assert gui.audio_input_label.isHidden() is False
+    assert "AC3" in gui.audio_input_label.text()
+    # Output defaults to Passthrough for non-LPCM
+    assert gui.audio_output_combo.currentIndex() == 0
+    assert gui.audio_output_combo.currentText() == "Passthrough"
+
+    # 3. Case: Single LPCM audio input (e.g. PCM_S24LE 5.1)
+    prof_single_lpcm = make_prof([
+        {"audio_index": 0, "codec": "pcm_s24le", "channels": 6, "sample_rate": 48000, "language": "eng"}
+    ])
+    gui.update_audio_ui(prof_single_lpcm)
+    assert gui.audio_input_combo.isHidden() is True
+    assert gui.audio_input_label.isHidden() is False
+    # Output defaults to DTS-HD MA for LPCM
+    assert gui.audio_output_combo.currentIndex() == 1
+    assert gui.audio_output_combo.currentText() == "DTS-HD MA"
+    assert "LPCM audio detected" in gui.audio_info_note.text()
+
+    # 4. Case: Multiple audio tracks (e.g. MP3 stereo + AC-3 5.1)
+    prof_multi = make_prof([
+        {"audio_index": 0, "codec": "mp3", "channels": 2, "sample_rate": 48000, "language": "eng"},
+        {"audio_index": 1, "codec": "ac3", "channels": 6, "sample_rate": 48000, "language": "eng"}
+    ])
+    gui.update_audio_ui(prof_multi)
+    # Two or more tracks: Dropdown menu IS shown, label is hidden
+    assert gui.audio_input_combo.isHidden() is False
+    assert gui.audio_input_label.isHidden() is True
+    assert gui.audio_input_combo.count() == 3  # All Tracks + Track 1 + Track 2
+    # Non-LPCM -> Defaults to Passthrough
+    assert gui.audio_output_combo.currentIndex() == 0
+    assert gui.audio_output_combo.currentText() == "Passthrough"
+
+    # 5. Case: Multiple audio tracks with LPCM present
+    prof_multi_lpcm = make_prof([
+        {"audio_index": 0, "codec": "pcm_s24le", "channels": 6, "sample_rate": 48000, "language": "eng"},
+        {"audio_index": 1, "codec": "ac3", "channels": 2, "sample_rate": 48000, "language": "eng"}
+    ])
+    gui.update_audio_ui(prof_multi_lpcm)
+    assert gui.audio_input_combo.isHidden() is False
+    assert gui.audio_input_label.isHidden() is True
+    assert gui.audio_output_combo.currentIndex() == 1
+    assert gui.audio_output_combo.currentText() == "DTS-HD MA"
+    assert "LPCM audio detected" in gui.audio_info_note.text()
+

@@ -344,7 +344,8 @@ class MuxerEngine:
         title: Optional[str] = None,
         fps: Optional[str] = None,
         chapters: Optional[List[Chapter]] = None,
-        chapter_interval_minutes: Optional[int] = None
+        chapter_interval_minutes: Optional[int] = None,
+        selected_audio_track: Optional[int] = None
     ) -> bool:
         """Packs Base View + Right Eye into a clean stereoscopic Matroska container."""
         fps_str = str(fps) if fps else "24000/1001"
@@ -410,7 +411,10 @@ class MuxerEngine:
 
         if audio_source_path and audio_source_path.exists():
             # Ingest audio without duplicating the original video
-            cmd.extend(["-D", str(audio_source_path)])
+            if selected_audio_track is not None:
+                cmd.extend(["--audio-tracks", str(selected_audio_track), "-D", str(audio_source_path)])
+            else:
+                cmd.extend(["-D", str(audio_source_path)])
 
         if subtitle_paths:
             for sub in subtitle_paths:
@@ -452,7 +456,8 @@ class MuxerEngine:
         is_iso: bool = True,
         chapters: Optional[List[Chapter]] = None,
         chapter_interval_minutes: int = 5,
-        lossless_audio_format: str = "dtshd-ma"
+        lossless_audio_format: str = "dtshd-ma",
+        selected_audio_track: Optional[int] = None
     ) -> bool:
         """Generates a tsMuxeR meta script and authors a 3D Blu-ray structure or ISO.
 
@@ -491,6 +496,11 @@ class MuxerEngine:
                     streams_to_process = probe_prof.audio_streams
                 except Exception:
                     streams_to_process = [{"audio_index": 0, "codec": "unknown", "language": "und"}]
+
+            if streams_to_process and selected_audio_track is not None:
+                filtered = [s for s in streams_to_process if s.get("audio_index") == selected_audio_track]
+                if filtered:
+                    streams_to_process = filtered
 
             for a_info in streams_to_process:
                 a_idx = a_info.get("audio_index", 0)

@@ -34,7 +34,8 @@ class EncodeJob:
     auto_detect_inverted_eyes: bool = False
     engine_mode: str = "native_mvc"  # "native_mvc" (default) or "gpu_turbo"
     chapter_interval_minutes: Optional[int] = 5
-    lossless_audio_format: str = "dtshd-ma"  # "dtshd-ma" (default) or "truehd"
+    lossless_audio_format: str = "dtshd-ma"  # "passthrough", "dtshd-ma", or "truehd"
+    selected_audio_track: Optional[int] = None  # None = all tracks, int = specific track index
 
 
 @dataclass
@@ -177,7 +178,8 @@ class StereoForgePipeline:
                     subtitle_streams=profile.subtitle_streams,
                     fps=str(round(profile.fps, 3)),
                     chapter_interval_minutes=job.chapter_interval_minutes if job.chapter_interval_minutes is not None else 5,
-                    lossless_audio_format=job.lossless_audio_format
+                    lossless_audio_format=job.lossless_audio_format,
+                    selected_audio_track=job.selected_audio_track
                 )
             else:
                 report("Muxing: Packaging 3D stereoscopic Matroska (.mkv) with mkvmerge...", 0.85)
@@ -198,7 +200,10 @@ class StereoForgePipeline:
                         str(interleaved_264)
                     ])
                     if job.input_file and job.input_file.exists():
-                        cmd_mkv.extend(["-D", str(job.input_file)])
+                        if job.selected_audio_track is not None:
+                            cmd_mkv.extend(["--audio-tracks", str(job.selected_audio_track), "-D", str(job.input_file)])
+                        else:
+                            cmd_mkv.extend(["-D", str(job.input_file)])
 
                     # Add chapters to mkvmerge command
                     chapters = extract_chapters(job.input_file) if job.input_file else []
@@ -222,7 +227,8 @@ class StereoForgePipeline:
                             audio_source_path=job.input_file,
                             title=job.title,
                             fps=str(round(profile.fps, 3)),
-                            chapter_interval_minutes=job.chapter_interval_minutes
+                            chapter_interval_minutes=job.chapter_interval_minutes,
+                            selected_audio_track=job.selected_audio_track
                         )
                 else:
                     mux_success = self.muxer.mux_3d_mkv(
@@ -232,7 +238,8 @@ class StereoForgePipeline:
                         audio_source_path=job.input_file,
                         title=job.title,
                         fps=str(round(profile.fps, 3)),
-                        chapter_interval_minutes=job.chapter_interval_minutes
+                        chapter_interval_minutes=job.chapter_interval_minutes,
+                        selected_audio_track=job.selected_audio_track
                     )
 
             elapsed = time.time() - start_time

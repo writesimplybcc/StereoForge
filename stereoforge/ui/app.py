@@ -23,7 +23,7 @@ except ImportError:
 
 from stereoforge import __version__
 from stereoforge.pipeline.orchestrator import StereoForgePipeline, EncodeJob, BatchProgress, JobResult
-from stereoforge.pipeline.ingest import IngestionEngine, StereoFormat, find_matching_eye_file
+from stereoforge.pipeline.ingest import IngestionEngine, StereoFormat, find_matching_eye_file, MediaProfile
 from stereoforge.pipeline.pass1_base import detect_best_h264_encoder
 from stereoforge.pipeline.muxer import find_tsmuxer, find_subwoofa
 from stereoforge.pipeline.burner import OpticalDrive, DiscMediaAdvisor, detect_optical_drives, BurnerEngine
@@ -400,6 +400,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         self.input_file: Optional[Path] = None
         self.right_file: Optional[Path] = None
         self.worker: Optional[WorkerThread] = None
+        self.current_audio_streams: List[Dict[str, Any]] = []
 
         self.batch_jobs = []
         self.batch_worker = None
@@ -648,23 +649,46 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         chap_row.addWidget(self.chapter_mode_combo, stretch=1)
         out_layout.addLayout(chap_row)
 
-        audio_row = QHBoxLayout()
-        audio_lbl = QLabel("LPCM Track Handling:")
-        audio_lbl.setToolTip("Select whether uncompressed LPCM / WAV tracks are passed through bit-perfect or encoded into lossless DTS-HD MA / TrueHD.")
-        audio_row.addWidget(audio_lbl)
-        self.lossless_audio_combo = QComboBox()
-        self.lossless_audio_combo.addItems([
-            "Passthrough LPCM (Keep as Uncompressed Blu-ray LPCM)",
-            "Encode to DTS-HD Master Audio (Subwoofa — Recommended for 3D BD)",
-            "Encode to Dolby TrueHD (Subwoofa)"
-        ])
-        self.lossless_audio_combo.setCurrentIndex(1)
-        audio_row.addWidget(self.lossless_audio_combo, stretch=1)
-        out_layout.addLayout(audio_row)
+        # Audio Input Row
+        self.audio_input_row = QHBoxLayout()
+        self.audio_in_lbl = QLabel("Audio Input:")
+        self.audio_in_lbl.setToolTip("Detected audio stream(s) in source media.")
+        self.audio_input_row.addWidget(self.audio_in_lbl)
 
-        audio_hint_lbl = QLabel("ℹ️ Encoded bitstreams (AC-3, DTS, TrueHD, DTS-HD MA) always pass through bit-perfect without re-encoding.")
-        audio_hint_lbl.setStyleSheet("color: #718096; font-size: 11px; font-style: italic; margin-left: 2px;")
-        out_layout.addWidget(audio_hint_lbl)
+        # 1) If single audio input (or none), show label (no drop down menu)
+        self.audio_input_label = QLabel("None (No file loaded)")
+        self.audio_input_label.setStyleSheet("color: #4a5568; font-weight: bold;")
+        self.audio_input_row.addWidget(self.audio_input_label, stretch=1)
+
+        # If two or more audio inputs, show drop down menu
+        self.audio_input_combo = QComboBox()
+        self.audio_input_combo.setVisible(False)
+        self.audio_input_combo.currentIndexChanged.connect(self.on_audio_input_changed)
+        self.audio_input_row.addWidget(self.audio_input_combo, stretch=1)
+        out_layout.addLayout(self.audio_input_row)
+
+        # Audio Output Row
+        self.audio_output_row = QHBoxLayout()
+        self.audio_out_lbl = QLabel("Audio Output:")
+        self.audio_out_lbl.setToolTip("Target audio output handling: Passthrough, DTS-HD MA, or Dolby TrueHD.")
+        self.audio_output_row.addWidget(self.audio_out_lbl)
+
+        # 2) Audio Output is shown as a drop down menu
+        # 4) Audio drop down menu has Passthrough, DTS-HD MA, and Dolby TrueHD
+        self.audio_output_combo = QComboBox()
+        self.audio_output_combo.addItems([
+            "Passthrough",
+            "DTS-HD MA",
+            "Dolby TrueHD"
+        ])
+        self.audio_output_combo.currentIndexChanged.connect(self.on_audio_output_changed)
+        self.audio_output_row.addWidget(self.audio_output_combo, stretch=1)
+        out_layout.addLayout(self.audio_output_row)
+
+        # 3) Inform the user about audio encoding status
+        self.audio_info_note = QLabel("ℹ️ Passthrough: Encoded audio streams will pass through bit-perfect without re-encoding.")
+        self.audio_info_note.setStyleSheet("color: #718096; font-size: 11px; font-style: italic; margin-left: 2px;")
+        out_layout.addWidget(self.audio_info_note)
 
         left_layout.addWidget(output_box)
         left_layout.addStretch()
@@ -1376,8 +1400,117 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
                             else:
                                 action = "Transcode to AC-3 640k (Blu-ray requirement)"
                             self.log(f"   🔊 Audio Track {idx}: {c.upper()} ({ch}ch, {lang}) ➔ {action}")
+                    self.update_audio_ui(profile)
                 except Exception:
-                    pass
+                    self.update_audio_ui(None)
+
+    def update_audio_ui(self, profile: Optional[MediaProfile] = None):
+        """Updates the Audio Input and Audio Output controls per specification:
+        1. Single audio input: show as text label (no drop down menu). Two or more: show drop down menu.
+        2. Audio Output: drop down menu (Passthrough, DTS-HD MA, Dolby TrueHD). Default: Passthrough.
+        3. If LPCM is detected: default to DTS-HD MA and inform user it will be encoded unless changed.
+        4. Audio Output options: Passthrough, DTS-HD MA, Dolby TrueHD.
+        """
+        self.current_audio_streams = profile.audio_streams if (profile and profile.audio_streams) else []
+        n = len(self.current_audio_streams)
+
+        if n == 0:
+            self.audio_input_combo.setVisible(False)
+            self.audio_input_label.setVisible(True)
+            self.audio_input_label.setText("None (No audio streams detected)")
+            self.audio_input_label.setStyleSheet("color: #718096; font-style: italic;")
+            self.audio_output_combo.blockSignals(True)
+            self.audio_output_combo.setCurrentIndex(0)
+            self.audio_output_combo.blockSignals(False)
+            self.audio_info_note.setText("ℹ️ No audio streams detected in source media.")
+            self.audio_info_note.setStyleSheet("color: #718096; font-size: 11px; font-style: italic;")
+            return
+
+        has_lpcm = any(
+            str(s.get("codec", "")).lower() in ("flac", "pcm_s16le", "pcm_s24le", "pcm_s32le", "wav", "alac", "pcm_bluray")
+            or "pcm" in str(s.get("codec", "")).lower()
+            for s in self.current_audio_streams
+        )
+
+        if n == 1:
+            # 1) Single audio input: NO drop down menu, show clean text label
+            self.audio_input_combo.setVisible(False)
+            self.audio_input_label.setVisible(True)
+            s = self.current_audio_streams[0]
+            c = str(s.get("codec", "unknown")).upper()
+            ch = s.get("channels", 2)
+            sr = s.get("sample_rate", 48000)
+            lang = s.get("language", "und")
+            ch_str = "5.1" if ch == 6 else ("7.1" if ch == 8 else f"{ch}.0")
+            self.audio_input_label.setText(f"Track 1: {c} ({ch_str}ch, {sr}Hz, {lang})")
+            self.audio_input_label.setStyleSheet("color: #2d3748; font-weight: bold;")
+        else:
+            # 1) Two or more audio inputs: show drop down menu
+            self.audio_input_label.setVisible(False)
+            self.audio_input_combo.setVisible(True)
+            self.audio_input_combo.blockSignals(True)
+            self.audio_input_combo.clear()
+            self.audio_input_combo.addItem(f"All Tracks ({n} streams detected)", userData=None)
+            for idx, s in enumerate(self.current_audio_streams):
+                c = str(s.get("codec", "unknown")).upper()
+                ch = s.get("channels", 2)
+                lang = s.get("language", "und")
+                ch_str = "5.1" if ch == 6 else ("7.1" if ch == 8 else f"{ch}.0")
+                self.audio_input_combo.addItem(f"Track {idx+1}: {c} ({ch_str}ch, {lang})", userData=s.get("audio_index", idx))
+            self.audio_input_combo.setCurrentIndex(0)
+            self.audio_input_combo.blockSignals(False)
+
+        # 2 & 3) Default output format & user notification
+        self.audio_output_combo.blockSignals(True)
+        if has_lpcm:
+            # 3) LPCM audio detected: default to DTS-HD MA and inform the user
+            self.audio_output_combo.setCurrentIndex(1)  # DTS-HD MA
+            self.audio_info_note.setText("💡 LPCM audio detected: Audio will be encoded in DTS-HD MA unless changed using the menu above.")
+            self.audio_info_note.setStyleSheet("color: #2b6cb0; font-size: 11px; font-weight: bold;")
+        else:
+            # 2) Default to Passthrough when all other audio formats except LPCM
+            self.audio_output_combo.setCurrentIndex(0)  # Passthrough
+            self.audio_info_note.setText("ℹ️ Passthrough: Encoded audio streams will pass through bit-perfect without re-encoding.")
+            self.audio_info_note.setStyleSheet("color: #4a5568; font-size: 11px; font-style: italic;")
+        self.audio_output_combo.blockSignals(False)
+
+    def on_audio_output_changed(self):
+        """Provides instant explanatory feedback when the user changes the Audio Output mode."""
+        idx = self.audio_output_combo.currentIndex()
+        has_lpcm = any(
+            str(s.get("codec", "")).lower() in ("flac", "pcm_s16le", "pcm_s24le", "pcm_s32le", "wav", "alac", "pcm_bluray")
+            or "pcm" in str(s.get("codec", "")).lower()
+            for s in self.current_audio_streams
+        )
+
+        if idx == 0:  # Passthrough
+            if has_lpcm:
+                self.audio_info_note.setText("ℹ️ Passthrough selected: LPCM audio will be kept as uncompressed Blu-ray LPCM.")
+            else:
+                self.audio_info_note.setText("ℹ️ Passthrough selected: Encoded audio streams will pass through bit-perfect without re-encoding.")
+            self.audio_info_note.setStyleSheet("color: #4a5568; font-size: 11px; font-style: italic;")
+        elif idx == 1:  # DTS-HD MA
+            self.audio_info_note.setText("🔊 DTS-HD MA selected: Audio will be encoded to DTS-HD Master Audio via Subwoofa.")
+            self.audio_info_note.setStyleSheet("color: #2b6cb0; font-size: 11px;")
+        elif idx == 2:  # Dolby TrueHD
+            self.audio_info_note.setText("🔊 Dolby TrueHD selected: Audio will be encoded to Dolby TrueHD via Subwoofa.")
+            self.audio_info_note.setStyleSheet("color: #2b6cb0; font-size: 11px;")
+
+    def on_audio_input_changed(self):
+        """Updates defaults and notifications if the user switches to a specific audio track."""
+        track_idx = self.audio_input_combo.currentData()
+        if track_idx is not None and self.current_audio_streams:
+            st = next((s for s in self.current_audio_streams if s.get("audio_index") == track_idx), None)
+            if st:
+                c = str(st.get("codec", "")).lower()
+                is_lpcm = c in ("flac", "pcm_s16le", "pcm_s24le", "pcm_s32le", "wav", "alac", "pcm_bluray") or "pcm" in c
+                if is_lpcm and self.audio_output_combo.currentIndex() != 1:
+                    self.audio_output_combo.setCurrentIndex(1)
+                    return
+                elif not is_lpcm and self.audio_output_combo.currentIndex() != 0:
+                    self.audio_output_combo.setCurrentIndex(0)
+                    return
+        self.on_audio_output_changed()
 
     def browse_right_file(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -1525,13 +1658,17 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         else:
             chap_interval = None
 
-        audio_opt_idx = self.lossless_audio_combo.currentIndex()
+        audio_opt_idx = self.audio_output_combo.currentIndex()
         if audio_opt_idx == 0:
-            selected_lossless = "lpcm"
-        elif audio_opt_idx == 2:
-            selected_lossless = "truehd"
-        else:
+            selected_lossless = "passthrough"
+        elif audio_opt_idx == 1:
             selected_lossless = "dtshd-ma"
+        else:
+            selected_lossless = "truehd"
+
+        selected_track = None
+        if self.audio_input_combo.isVisible() and self.audio_input_combo.currentIndex() > 0:
+            selected_track = self.audio_input_combo.currentData()
 
         job = EncodeJob(
             input_file=self.input_file,
@@ -1545,7 +1682,8 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
             auto_detect_inverted_eyes=self.auto_fix_inverted_cb.isChecked(),
             engine_mode=selected_engine,
             chapter_interval_minutes=chap_interval,
-            lossless_audio_format=selected_lossless
+            lossless_audio_format=selected_lossless,
+            selected_audio_track=selected_track
         )
 
         self.start_btn.setEnabled(False)
