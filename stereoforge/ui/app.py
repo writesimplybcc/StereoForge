@@ -1007,25 +1007,25 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         batch_top_bar.addWidget(clear_btn)
         batch_top_bar.addSpacing(16)
 
-        # Batch settings: Format, Engine, Bitrate, Auto-Fix
-        fmt_lbl = QLabel("Format:")
+        # Batch settings: Defaults for New Files
+        fmt_lbl = QLabel("Default Format:")
         self.batch_fmt_combo = QComboBox()
         self.batch_fmt_combo.addItems(["3D Matroska (.mkv)", "3D Blu-ray ISO (.iso)"])
         self.batch_fmt_combo.currentIndexChanged.connect(self.on_batch_settings_changed)
 
-        eng_lbl = QLabel("Engine:")
+        eng_lbl = QLabel("Default Engine:")
         self.batch_eng_combo = QComboBox()
         self.batch_eng_combo.addItems(["True MVC (stereoforge-core)", "GPU Hardware Turbo"])
         self.batch_eng_combo.currentIndexChanged.connect(self.on_batch_settings_changed)
 
-        bitrate_lbl = QLabel("Bitrate:")
+        bitrate_lbl = QLabel("Default Bitrate:")
         self.batch_bitrate_combo = QComboBox()
         self.batch_bitrate_combo.addItems(["20 Mbps (VR)", "23 Mbps (BD-25)", "35 Mbps (Standard)", "40 Mbps (BD-50)"])
         self.batch_bitrate_combo.setCurrentIndex(2)
         self.batch_bitrate_combo.currentIndexChanged.connect(self.on_batch_settings_changed)
 
-        self.batch_auto_fix_cb = QCheckBox("Auto-Fix Inverted Eyes")
-        self.batch_auto_fix_cb.setChecked(True)
+        self.batch_auto_fix_cb = QCheckBox("Auto-Fix Inverted Eyes (Default)")
+        self.batch_auto_fix_cb.setChecked(False)
         self.batch_auto_fix_cb.stateChanged.connect(self.on_batch_settings_changed)
 
         batch_top_bar.addWidget(fmt_lbl)
@@ -1039,11 +1039,11 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
 
         batch_layout.addLayout(batch_top_bar)
 
-        # Table Widget
+        # Table Widget (8 Columns: Detailed Overview & Live Selection)
         self.batch_table = QTableWidget()
-        self.batch_table.setColumnCount(7)
+        self.batch_table.setColumnCount(8)
         self.batch_table.setHorizontalHeaderLabels([
-            "#", "Status", "Input Media", "3D Format", "Audio Streams", "Engine", "Target Output"
+            "#", "Status", "Input Media", "3D Format", "Audio Configuration", "Bitrate", "Engine", "Target Output"
         ])
         self.batch_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.batch_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
@@ -1051,11 +1051,80 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         self.batch_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
         self.batch_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeToContents)
         self.batch_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeToContents)
-        self.batch_table.horizontalHeader().setSectionResizeMode(6, QHeaderView.Stretch)
+        self.batch_table.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeToContents)
+        self.batch_table.horizontalHeader().setSectionResizeMode(7, QHeaderView.Stretch)
         self.batch_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.batch_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.batch_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.batch_table.itemSelectionChanged.connect(self.on_batch_row_selected)
 
         batch_layout.addWidget(self.batch_table, stretch=1)
+
+        # Selected Item Settings (Per-file Customization Panel)
+        self.selected_job_box = QGroupBox("⚙️ Selected Item Settings (Customize File)")
+        self.selected_job_box.setEnabled(False)
+        sel_box_layout = QVBoxLayout(self.selected_job_box)
+        sel_box_layout.setSpacing(8)
+
+        self.sel_file_lbl = QLabel("No file selected. Click a row in the table above to customize its individual settings.")
+        self.sel_file_lbl.setStyleSheet("font-weight: bold; font-size: 11px;")
+        sel_box_layout.addWidget(self.sel_file_lbl)
+
+        # Row 1: Format, Bitrate, Audio Output, Engine, Auto-Fix
+        sel_controls_row = QHBoxLayout()
+        sel_controls_row.setSpacing(10)
+
+        sel_controls_row.addWidget(QLabel("Output Format:"))
+        self.sel_fmt_combo = QComboBox()
+        self.sel_fmt_combo.addItems(["3D Matroska (.mkv)", "3D Blu-ray ISO (.iso)"])
+        self.sel_fmt_combo.currentIndexChanged.connect(self.on_selected_job_format_changed)
+        sel_controls_row.addWidget(self.sel_fmt_combo)
+
+        sel_controls_row.addWidget(QLabel("Bitrate:"))
+        self.sel_bitrate_combo = QComboBox()
+        self.sel_bitrate_combo.addItems(["20 Mbps (VR)", "23 Mbps (BD-25)", "35 Mbps (Standard)", "40 Mbps (BD-50)"])
+        self.sel_bitrate_combo.currentIndexChanged.connect(self.on_selected_job_bitrate_changed)
+        sel_controls_row.addWidget(self.sel_bitrate_combo)
+
+        sel_controls_row.addWidget(QLabel("Audio Output:"))
+        self.sel_audio_combo = QComboBox()
+        self.sel_audio_combo.addItems(["Passthrough", "DTS-HD MA", "Dolby TrueHD"])
+        self.sel_audio_combo.currentIndexChanged.connect(self.on_selected_job_audio_changed)
+        sel_controls_row.addWidget(self.sel_audio_combo)
+
+        sel_controls_row.addWidget(QLabel("Engine:"))
+        self.sel_eng_combo = QComboBox()
+        self.sel_eng_combo.addItems(["True MVC (stereoforge-core)", "GPU Hardware Turbo"])
+        self.sel_eng_combo.currentIndexChanged.connect(self.on_selected_job_engine_changed)
+        sel_controls_row.addWidget(self.sel_eng_combo)
+
+        self.sel_auto_fix_cb = QCheckBox("Auto-Fix Inverted")
+        self.sel_auto_fix_cb.stateChanged.connect(self.on_selected_job_auto_fix_changed)
+        sel_controls_row.addWidget(self.sel_auto_fix_cb)
+
+        sel_controls_row.addStretch()
+        sel_box_layout.addLayout(sel_controls_row)
+
+        # Row 2: Action Buttons (Audio Reordering & 3D Preview)
+        sel_actions_row = QHBoxLayout()
+        sel_actions_row.setSpacing(8)
+
+        self.sel_audio_btn = QPushButton("🎵 Change Default Audio / Reorder Tracks...")
+        self.sel_audio_btn.setToolTip("Set primary default audio track (e.g. 5.1/7.1 surround), rearrange track priority, or delete tracks for this file.")
+        self.sel_audio_btn.clicked.connect(self.on_selected_job_manage_audio)
+        sel_actions_row.addWidget(self.sel_audio_btn)
+
+        self.sel_preview_btn = QPushButton("👁️ Preview 3D (Anaglyph)...")
+        self.sel_preview_btn.setToolTip("Preview stereoscopic 3D depth and check eye orientation for this file.")
+        self.sel_preview_btn.clicked.connect(self.on_selected_job_preview)
+        sel_actions_row.addWidget(self.sel_preview_btn)
+
+        self.sel_note_lbl = QLabel("")
+        self.sel_note_lbl.setStyleSheet("color: #64748B; font-size: 11px; font-style: italic;")
+        sel_actions_row.addWidget(self.sel_note_lbl, stretch=1)
+
+        sel_box_layout.addLayout(sel_actions_row)
+        batch_layout.addWidget(self.selected_job_box)
 
         # Bottom Batch Monitor & Action Area
         bottom_box = QVBoxLayout()
@@ -1140,8 +1209,10 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
                 target_bitrate_mbps=bitrate,
                 strict_bluray=(output_format == "iso" or bitrate in (23, 40)),
                 auto_detect_inverted_eyes=auto_fix,
-                engine_mode=engine_mode
+                engine_mode=engine_mode,
+                lossless_audio_format="passthrough"
             )
+            job._customized = False
             self.batch_jobs.append(job)
 
         self.refresh_batch_table()
@@ -1171,6 +1242,8 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         )
         for job in scanned:
             if not any(j.input_file == job.input_file for j in self.batch_jobs):
+                job._customized = False
+                job.lossless_audio_format = "passthrough"
                 self.batch_jobs.append(job)
 
         self.refresh_batch_table()
@@ -1181,12 +1254,14 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
             if 0 <= row < len(self.batch_jobs):
                 del self.batch_jobs[row]
         self.refresh_batch_table()
+        self.on_batch_row_selected()
 
     def batch_clear_all(self):
         if self.batch_worker and self.batch_worker.isRunning():
             self.stop_batch_encode()
         self.batch_jobs.clear()
         self.refresh_batch_table()
+        self.on_batch_row_selected()
 
     def on_batch_settings_changed(self):
         output_format = "mkv" if self.batch_fmt_combo.currentIndex() == 0 else "iso"
@@ -1196,16 +1271,237 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         auto_fix = self.batch_auto_fix_cb.isChecked()
 
         for j in self.batch_jobs:
-            j.engine_mode = engine_mode
-            j.target_bitrate_mbps = bitrate
-            j.auto_detect_inverted_eyes = auto_fix
-            j.strict_bluray = (output_format == "iso" or bitrate in (23, 40))
-            stem = j.output_file.stem
-            j.output_file = j.output_file.with_suffix(f".{output_format}")
+            if not getattr(j, "_customized", False):
+                j.engine_mode = engine_mode
+                j.target_bitrate_mbps = bitrate
+                j.auto_detect_inverted_eyes = auto_fix
+                j.strict_bluray = (output_format == "iso" or bitrate in (23, 40))
+                j.output_file = j.output_file.with_suffix(f".{output_format}")
 
         self.refresh_batch_table()
 
+    def format_job_audio_desc(self, job: EncodeJob) -> str:
+        """Formats a concise audio summary string for batch table display."""
+        lossless = getattr(job, "lossless_audio_format", "passthrough")
+        if lossless == "dtshd-ma":
+            lossless_tag = " [DTS-HD MA]"
+        elif lossless == "truehd":
+            lossless_tag = " [TrueHD]"
+        else:
+            lossless_tag = " [Passthrough]"
+
+        tracks = job.custom_audio_streams
+        if not tracks:
+            if not hasattr(job, "_probed_audio"):
+                try:
+                    prof = IngestionEngine().probe(job.input_file)
+                    job._probed_audio = prof.audio_streams or []
+                except Exception:
+                    job._probed_audio = []
+            tracks = job._probed_audio
+
+        if tracks:
+            first = tracks[0]
+            codec = str(first.get("codec", "audio")).upper()
+            ch = first.get("channels", 2)
+            ch_str = "5.1" if ch == 6 else ("7.1" if ch == 8 else f"{ch}ch")
+            n = len(tracks)
+            is_custom = bool(job.custom_audio_streams)
+            star = "★ " if is_custom else ""
+            return f"{star}{codec} ({ch_str}){lossless_tag} ({n} trk)"
+        return f"Audio{lossless_tag}"
+
+    def update_batch_table_row(self, row: int):
+        """Updates display cells for a single row without resetting table selection."""
+        if not (0 <= row < len(self.batch_jobs)):
+            return
+        job = self.batch_jobs[row]
+        it_aud = self.batch_table.item(row, 4)
+        if it_aud:
+            it_aud.setText(self.format_job_audio_desc(job))
+        it_bit = self.batch_table.item(row, 5)
+        if it_bit:
+            it_bit.setText(f"{job.target_bitrate_mbps} Mbps")
+        it_eng = self.batch_table.item(row, 6)
+        if it_eng:
+            eng_str = "🔬 True MVC" if job.engine_mode == "native_mvc" else "🚀 GPU Turbo"
+            it_eng.setText(eng_str)
+        it_out = self.batch_table.item(row, 7)
+        if it_out:
+            it_out.setText(str(job.output_file.name))
+
+    def get_selected_batch_job_index(self) -> Optional[int]:
+        selected = self.batch_table.selectedIndexes()
+        if not selected:
+            return None
+        row = selected[0].row()
+        if 0 <= row < len(self.batch_jobs):
+            return row
+        return None
+
+    def on_batch_row_selected(self):
+        """Populates the Selected Item Settings panel when a user selects a row in the batch table."""
+        idx = self.get_selected_batch_job_index()
+        if idx is None:
+            self.selected_job_box.setEnabled(False)
+            self.sel_file_lbl.setText("No file selected. Click a row in the table above to customize its individual settings.")
+            self.sel_note_lbl.setText("")
+            return
+
+        job = self.batch_jobs[idx]
+        self.selected_job_box.setEnabled(True)
+        self.sel_file_lbl.setText(f"Editing Job #{idx+1:02d}: {job.input_file.name}")
+
+        self.sel_fmt_combo.blockSignals(True)
+        self.sel_bitrate_combo.blockSignals(True)
+        self.sel_audio_combo.blockSignals(True)
+        self.sel_eng_combo.blockSignals(True)
+        self.sel_auto_fix_cb.blockSignals(True)
+
+        is_iso = job.output_file.suffix.lower() == ".iso"
+        self.sel_fmt_combo.setCurrentIndex(1 if is_iso else 0)
+
+        bitrates = [20, 23, 35, 40]
+        b_idx = 2
+        if job.target_bitrate_mbps in bitrates:
+            b_idx = bitrates.index(job.target_bitrate_mbps)
+        self.sel_bitrate_combo.setCurrentIndex(b_idx)
+
+        lossless = getattr(job, "lossless_audio_format", "passthrough")
+        if lossless == "dtshd-ma":
+            self.sel_audio_combo.setCurrentIndex(1)
+        elif lossless == "truehd":
+            self.sel_audio_combo.setCurrentIndex(2)
+        else:
+            self.sel_audio_combo.setCurrentIndex(0)
+
+        self.sel_eng_combo.setCurrentIndex(0 if job.engine_mode == "native_mvc" else 1)
+        self.sel_auto_fix_cb.setChecked(bool(job.auto_detect_inverted_eyes))
+
+        self.sel_fmt_combo.blockSignals(False)
+        self.sel_bitrate_combo.blockSignals(False)
+        self.sel_audio_combo.blockSignals(False)
+        self.sel_eng_combo.blockSignals(False)
+        self.sel_auto_fix_cb.blockSignals(False)
+
+        self.update_selected_job_note(job)
+
+    def update_selected_job_note(self, job: EncodeJob):
+        is_iso = job.output_file.suffix.lower() == ".iso"
+        lossless = getattr(job, "lossless_audio_format", "passthrough")
+        custom_cnt = len(job.custom_audio_streams) if job.custom_audio_streams else 0
+        audio_str = f"{custom_cnt} custom track(s)" if custom_cnt > 0 else "default track priority"
+        fmt_str = "3D Blu-ray ISO" if is_iso else "3D Matroska (MKV)"
+        self.sel_note_lbl.setText(f"Target: {fmt_str} | Bitrate: {job.target_bitrate_mbps} Mbps | Audio: {lossless.upper()} ({audio_str})")
+
+    def on_selected_job_format_changed(self):
+        idx = self.get_selected_batch_job_index()
+        if idx is None:
+            return
+        job = self.batch_jobs[idx]
+        job._customized = True
+        new_fmt = "mkv" if self.sel_fmt_combo.currentIndex() == 0 else "iso"
+        job.output_file = job.output_file.with_suffix(f".{new_fmt}")
+        job.strict_bluray = (new_fmt == "iso" or job.target_bitrate_mbps in (23, 40))
+        self.update_batch_table_row(idx)
+        self.update_selected_job_note(job)
+
+    def on_selected_job_bitrate_changed(self):
+        idx = self.get_selected_batch_job_index()
+        if idx is None:
+            return
+        job = self.batch_jobs[idx]
+        job._customized = True
+        bitrates = [20, 23, 35, 40]
+        job.target_bitrate_mbps = bitrates[self.sel_bitrate_combo.currentIndex()]
+        job.strict_bluray = (job.output_file.suffix.lower() == ".iso" or job.target_bitrate_mbps in (23, 40))
+        self.update_batch_table_row(idx)
+        self.update_selected_job_note(job)
+
+    def on_selected_job_audio_changed(self):
+        idx = self.get_selected_batch_job_index()
+        if idx is None:
+            return
+        job = self.batch_jobs[idx]
+        job._customized = True
+        opts = ["passthrough", "dtshd-ma", "truehd"]
+        job.lossless_audio_format = opts[self.sel_audio_combo.currentIndex()]
+        self.update_batch_table_row(idx)
+        self.update_selected_job_note(job)
+
+    def on_selected_job_engine_changed(self):
+        idx = self.get_selected_batch_job_index()
+        if idx is None:
+            return
+        job = self.batch_jobs[idx]
+        job._customized = True
+        job.engine_mode = "native_mvc" if self.sel_eng_combo.currentIndex() == 0 else "gpu_turbo"
+        self.update_batch_table_row(idx)
+
+    def on_selected_job_auto_fix_changed(self):
+        idx = self.get_selected_batch_job_index()
+        if idx is None:
+            return
+        job = self.batch_jobs[idx]
+        job._customized = True
+        job.auto_detect_inverted_eyes = self.sel_auto_fix_cb.isChecked()
+
+    def on_selected_job_manage_audio(self):
+        idx = self.get_selected_batch_job_index()
+        if idx is None:
+            return
+        job = self.batch_jobs[idx]
+        streams = job.custom_audio_streams
+        if not streams:
+            if hasattr(job, "_probed_audio") and job._probed_audio:
+                streams = job._probed_audio
+            else:
+                try:
+                    prof = IngestionEngine().probe(job.input_file)
+                    streams = prof.audio_streams or []
+                    job._probed_audio = streams
+                except Exception:
+                    streams = []
+
+        if not streams:
+            QMessageBox.information(self, "No Audio Tracks", f"No audio tracks detected in {job.input_file.name}.")
+            return
+
+        dialog = AudioTrackManagerDialog(streams, parent=self)
+        if dialog.exec():
+            job.custom_audio_streams = dialog.get_configured_tracks()
+            job._customized = True
+            self.update_batch_table_row(idx)
+            self.update_selected_job_note(job)
+
+    def on_selected_job_preview(self):
+        idx = self.get_selected_batch_job_index()
+        if idx is None:
+            return
+        job = self.batch_jobs[idx]
+        try:
+            profile = IngestionEngine().probe(job.input_file)
+            fmt = profile.stereo_format
+            duration = profile.duration if profile.duration > 0 else 60.0
+        except Exception:
+            fmt = StereoFormat.HALF_SBS
+            duration = 60.0
+
+        dialog = AnaglyphPreviewDialog(
+            parent=self,
+            input_file=job.input_file,
+            right_file=job.right_file,
+            format_type=fmt,
+            swap_eyes=job.swap_eyes,
+            duration=duration
+        )
+        if dialog.exec():
+            job.swap_eyes = dialog.swap_eyes
+            job._customized = True
+
     def refresh_batch_table(self):
+        cur_row = self.batch_table.currentRow()
+        self.batch_table.blockSignals(True)
         self.batch_table.setRowCount(len(self.batch_jobs))
         for row, job in enumerate(self.batch_jobs):
             idx_item = QTableWidgetItem(f"{row+1:02d}")
@@ -1221,37 +1517,41 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
             self.batch_table.setItem(row, 2, in_item)
 
             format_desc = "3D Video"
-            audio_desc = "Stereo"
             try:
                 prof = IngestionEngine().probe(job.input_file)
                 format_desc = f"{prof.stereo_format.value.upper()} ({prof.width}x{prof.height})"
-                if prof.audio_streams:
-                    tracks = [f"{a.get('codec', '').upper()} ({a.get('language', 'und')})" for a in prof.audio_streams]
-                    audio_desc = f"{len(prof.audio_streams)} trk: " + ", ".join(tracks[:2])
-                else:
-                    audio_desc = "1 trk (Stereo)"
             except Exception:
                 pass
 
             fmt_item = QTableWidgetItem(format_desc)
             self.batch_table.setItem(row, 3, fmt_item)
 
-            aud_item = QTableWidgetItem(audio_desc)
+            aud_item = QTableWidgetItem(self.format_job_audio_desc(job))
             self.batch_table.setItem(row, 4, aud_item)
+
+            bit_item = QTableWidgetItem(f"{job.target_bitrate_mbps} Mbps")
+            bit_item.setTextAlignment(Qt.AlignCenter)
+            self.batch_table.setItem(row, 5, bit_item)
 
             eng_str = "🔬 True MVC" if job.engine_mode == "native_mvc" else "🚀 GPU Turbo"
             eng_item = QTableWidgetItem(eng_str)
             eng_item.setTextAlignment(Qt.AlignCenter)
-            self.batch_table.setItem(row, 5, eng_item)
+            self.batch_table.setItem(row, 6, eng_item)
 
             out_item = QTableWidgetItem(str(job.output_file.name))
-            self.batch_table.setItem(row, 6, out_item)
+            self.batch_table.setItem(row, 7, out_item)
 
+        self.batch_table.blockSignals(False)
         self.batch_status_lbl.setText(f"Batch Queue: {len(self.batch_jobs)} jobs queued (Idle)")
         if self.batch_jobs:
             self.batch_open_output_btn.setEnabled(True)
+            if 0 <= cur_row < len(self.batch_jobs):
+                self.batch_table.selectRow(cur_row)
+            elif self.batch_table.rowCount() > 0:
+                self.batch_table.selectRow(0)
         else:
             self.batch_open_output_btn.setEnabled(False)
+            self.on_batch_row_selected()
 
     def start_batch_encode(self):
         if not self.batch_jobs:
@@ -1482,7 +1782,20 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
                 gridline-color: {theme['border']};
                 border: 1px solid {theme['border']};
                 border-radius: 6px;
-                selection-background-color: {theme['border']};
+                selection-background-color: {theme['accent']};
+                selection-color: {theme['btn_text']};
+            }}
+            QTableWidget::item {{
+                padding: 4px 6px;
+                border: none;
+            }}
+            QTableWidget::item:selected {{
+                background-color: {theme['accent']};
+                color: {theme['btn_text']};
+                font-weight: bold;
+            }}
+            QTableWidget::item:hover {{
+                background-color: {theme['input_bg']};
             }}
             QHeaderView::section {{
                 background-color: {theme['input_bg']};
@@ -1546,6 +1859,26 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
                 border: 1px solid {theme['border']};
             }}
         """)
+
+        # Selected batch item audio button styling
+        if hasattr(self, "sel_audio_btn"):
+            self.sel_audio_btn.setStyleSheet(f"""
+                QPushButton {{
+                    background-color: {theme['accent']};
+                    color: {theme['btn_text']};
+                    border: none;
+                    border-radius: 4px;
+                    padding: 5px 12px;
+                    font-weight: bold;
+                }}
+                QPushButton:hover {{
+                    background-color: {theme['accent_hover']};
+                }}
+                QPushButton:disabled {{
+                    background-color: {theme['border']};
+                    color: {theme['text_dim']};
+                }}
+            """)
 
         # Console text edit specific theme
         self.console.setStyleSheet(f"""

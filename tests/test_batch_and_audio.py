@@ -602,3 +602,89 @@ def test_audio_track_reordering_and_deletion():
         if idx_mp3 != -1:
             assert idx_ac3 < idx_mp3
 
+
+def test_batch_queue_per_item_customization_and_selection():
+    """Verifies batch queue row selection, default auto-fix setting, and per-item customizations."""
+    import os
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PySide6.QtWidgets import QApplication
+    from stereoforge.ui.app import StereoForgeWindow
+    from stereoforge.pipeline.orchestrator import EncodeJob
+
+    app = QApplication.instance() or QApplication([])
+    gui = StereoForgeWindow()
+
+    # 1. Verify Auto-Fix Inverted Eyes is disabled by default in batch tab
+    assert gui.batch_auto_fix_cb.isChecked() is False
+
+    # 2. Add two jobs to batch queue
+    job1 = EncodeJob(
+        input_file=Path("clip1_sbs.mp4"),
+        output_file=Path("Output/clip1_sbs_3D.mkv"),
+        target_bitrate_mbps=35,
+        engine_mode="native_mvc",
+        auto_detect_inverted_eyes=False,
+        lossless_audio_format="passthrough"
+    )
+    job2 = EncodeJob(
+        input_file=Path("clip2_tab.mp4"),
+        output_file=Path("Output/clip2_tab_3D.mkv"),
+        target_bitrate_mbps=35,
+        engine_mode="native_mvc",
+        auto_detect_inverted_eyes=False,
+        lossless_audio_format="passthrough"
+    )
+    gui.batch_jobs = [job1, job2]
+    gui.refresh_batch_table()
+
+    # Table should have 8 columns and 2 rows
+    assert gui.batch_table.columnCount() == 8
+    assert gui.batch_table.rowCount() == 2
+
+    # 3. Initially Job 0 should be selected
+    gui.batch_table.selectRow(0)
+    assert gui.selected_job_box.isEnabled() is True
+    assert "clip1_sbs.mp4" in gui.sel_file_lbl.text()
+
+    # 4. Customize Job 0: Change bitrate to 20 Mbps and audio output to DTS-HD MA
+    gui.sel_bitrate_combo.setCurrentIndex(0)  # 20 Mbps
+    gui.sel_audio_combo.setCurrentIndex(1)    # DTS-HD MA
+    assert job1.target_bitrate_mbps == 20
+    assert job1.lossless_audio_format == "dtshd-ma"
+    assert job1._customized is True
+    assert gui.batch_table.item(0, 5).text() == "20 Mbps"
+    assert "DTS-HD MA" in gui.batch_table.item(0, 4).text()
+
+    # 5. Select Job 1: Customize to ISO output at 23 Mbps with TrueHD audio
+    gui.batch_table.selectRow(1)
+    assert gui.selected_job_box.isEnabled() is True
+    assert "clip2_tab.mp4" in gui.sel_file_lbl.text()
+
+    gui.sel_fmt_combo.setCurrentIndex(1)      # ISO
+    gui.sel_bitrate_combo.setCurrentIndex(1)  # 23 Mbps
+    gui.sel_audio_combo.setCurrentIndex(2)    # Dolby TrueHD
+
+    assert job2.output_file.suffix.lower() == ".iso"
+    assert job2.target_bitrate_mbps == 23
+    assert job2.lossless_audio_format == "truehd"
+    assert job2._customized is True
+    assert gui.batch_table.item(1, 7).text().endswith(".iso")
+    assert gui.batch_table.item(1, 5).text() == "23 Mbps"
+    assert "TrueHD" in gui.batch_table.item(1, 4).text()
+
+    # 6. Verify Job 0 and Job 1 have distinct heterogeneous configurations
+    assert job1.output_file.suffix.lower() == ".mkv"
+    assert job1.target_bitrate_mbps == 20
+    assert job1.lossless_audio_format == "dtshd-ma"
+
+    assert job2.output_file.suffix.lower() == ".iso"
+    assert job2.target_bitrate_mbps == 23
+    assert job2.lossless_audio_format == "truehd"
+
+    # 7. Changing top bar defaults does NOT overwrite user-customized jobs
+    gui.batch_bitrate_combo.setCurrentIndex(3)  # 40 Mbps
+    gui.on_batch_settings_changed()
+    assert job1.target_bitrate_mbps == 20
+    assert job2.target_bitrate_mbps == 23
+
+
