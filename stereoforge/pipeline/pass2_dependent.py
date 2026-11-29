@@ -132,12 +132,14 @@ class DependentViewEncoder:
         # Pipe 1: Reconstructed Left Eye decoded from base_bitstream_path
         cmd_l = [
             self.ffmpeg_bin, "-y",
+            "-hwaccel", "auto",
             "-i", str(base_bitstream_path),
             "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"
         ]
         # Pipe 2: Right Eye raw video
         cmd_r = [
             self.ffmpeg_bin, "-y",
+            "-hwaccel", "auto",
             "-i", str(input_media),
         ]
         if profile.stereo_format == StereoFormat.MULTI_STREAM_AVI:
