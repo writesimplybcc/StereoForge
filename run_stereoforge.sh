@@ -72,7 +72,28 @@ if ! "$PYTHON" -c "import PySide6, numpy" >/dev/null 2>&1; then
     fi
 fi
 
-# 5. Launch StereoForge GUI
+# 5. Check and compile native stereoforge-core (True MVC Engine) if missing
+if [ ! -f "$SCRIPT_DIR/stereoforge_core/bin/libstereoforge_mvc.so" ] && [ ! -f "$SCRIPT_DIR/stereoforge_core/bin/libstereoforge_mvc.dylib" ]; then
+    CC=""
+    for c in clang gcc cc; do
+        if command -v "$c" >/dev/null 2>&1; then
+            CC="$c"
+            break
+        fi
+    done
+    if [ -n "$CC" ]; then
+        mkdir -p "$SCRIPT_DIR/stereoforge_core/bin"
+        if [ "$(uname)" = "Darwin" ]; then
+            echo "⚡ Compiling native stereoforge-core for macOS ($CC)..."
+            "$CC" -shared -fPIC -O3 -I "$SCRIPT_DIR/stereoforge_core/include" "$SCRIPT_DIR/stereoforge_core/src/"*.c -o "$SCRIPT_DIR/stereoforge_core/bin/libstereoforge_mvc.dylib" 2>/dev/null || true
+        else
+            echo "⚡ Compiling native stereoforge-core for Linux ($CC)..."
+            "$CC" -shared -fPIC -O3 -mavx2 -I "$SCRIPT_DIR/stereoforge_core/include" "$SCRIPT_DIR/stereoforge_core/src/"*.c -o "$SCRIPT_DIR/stereoforge_core/bin/libstereoforge_mvc.so" 2>/dev/null || true
+        fi
+    fi
+fi
+
+# 6. Launch StereoForge GUI
 echo "Launching StereoForge GUI..."
 export PYTHONPATH="$SCRIPT_DIR:${PYTHONPATH:-}"
 "$PYTHON" -m stereoforge.ui.app "$@"

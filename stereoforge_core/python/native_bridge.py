@@ -36,6 +36,73 @@ for d in _search_dirs:
         break
 
 
+def _attempt_auto_build() -> Optional[ctypes.CDLL]:
+    """Attempts zero-configuration JIT compilation of stereoforge-core on Linux and macOS."""
+    import shutil
+    import subprocess
+    import platform
+
+    core_root = Path(__file__).resolve().parent.parent
+    src_dir = core_root / "src"
+    inc_dir = core_root / "include"
+    bin_dir = core_root / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+
+    c_sources = [
+        str(src_dir / "stereoforge_mvc.c"),
+        str(src_dir / "annex_h_writer.c"),
+        str(src_dir / "inter_view_encoder.c"),
+    ]
+    if not all(os.path.exists(s) for s in c_sources):
+        return None
+
+    system = platform.system().lower()
+    compiler = shutil.which("clang") or shutil.which("gcc") or shutil.which("cc")
+    if not compiler:
+        return None
+
+    if system == "darwin":
+        out_lib = bin_dir / "libstereoforge_mvc.dylib"
+        cmd = [
+            compiler, "-shared", "-fPIC", "-O3",
+            f"-I{inc_dir}",
+            *c_sources,
+            "-o", str(out_lib)
+        ]
+    elif system == "linux":
+        out_lib = bin_dir / "libstereoforge_mvc.so"
+        cmd = [
+            compiler, "-shared", "-fPIC", "-O3",
+            f"-I{inc_dir}",
+            *c_sources,
+            "-o", str(out_lib)
+        ]
+        if platform.machine().lower() in ("x86_64", "amd64"):
+            cmd.insert(4, "-mavx2")
+    elif system == "windows" and (compiler.endswith("gcc.exe") or compiler.endswith("clang.exe")):
+        out_lib = bin_dir / "stereoforge_mvc.dll"
+        cmd = [
+            compiler, "-shared", "-O3",
+            f"-I{inc_dir}",
+            *c_sources,
+            "-o", str(out_lib)
+        ]
+    else:
+        return None
+
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15)
+        if res.returncode == 0 and out_lib.exists():
+            return ctypes.CDLL(str(out_lib))
+    except Exception:
+        pass
+    return None
+
+
+if not _native_lib:
+    _native_lib = _attempt_auto_build()
+
+
 class _ConfigStruct(ctypes.Structure):
     _fields_ = [
         ("width", ctypes.c_int),
