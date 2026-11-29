@@ -13,7 +13,8 @@ try:
         QLabel, QPushButton, QFileDialog, QSlider, QComboBox, QCheckBox,
         QProgressBar, QTextEdit, QGroupBox, QSplitter, QLineEdit,
         QScrollArea, QFrame, QSizePolicy, QTabWidget, QTableWidget,
-        QTableWidgetItem, QHeaderView, QAbstractItemView, QDialog, QMessageBox
+        QTableWidgetItem, QHeaderView, QAbstractItemView, QDialog, QMessageBox,
+        QListWidget, QListWidgetItem
     )
     from PySide6.QtCore import Qt, QThread, Signal, QSettings
     from PySide6.QtGui import QIcon, QFont, QColor, QClipboard
@@ -384,6 +385,171 @@ class BurnDiscDialog(QDialog if HAS_PYSIDE6 else object):
             QMessageBox.critical(self, "Burn Failed", "Disc burning failed. Check log for details.")
 
 
+class AudioTrackManagerDialog(QDialog if HAS_PYSIDE6 else object):
+    """Dialog allowing users to set default audio track, rearrange stream priority, or delete tracks."""
+
+    def __init__(self, streams: List[Dict[str, Any]], parent=None):
+        if not HAS_PYSIDE6:
+            return
+        super().__init__(parent)
+        self.original_streams = [dict(s) for s in streams]
+        self.tracks = [dict(s) for s in streams]
+
+        self.setWindowTitle("Change Default Audio & Reorder Tracks")
+        self.setMinimumSize(560, 420)
+        self.resize(600, 440)
+        self.init_ui()
+
+    def init_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+
+        # Header Banner
+        header = QLabel("🎵 Audio Track Priority & Default Manager")
+        header.setFont(QFont("Segoe UI", 13, QFont.Bold))
+        layout.addWidget(header)
+
+        desc = QLabel(
+            "Home theater AVR receivers and standalone 3D Blu-ray players automatically play the "
+            "<b>first audio track at the top</b> by default.<br>"
+            "Rearrange tracks to set your primary surround track (e.g. 5.1/7.1), or delete tracks you do not want in the output."
+        )
+        desc.setWordWrap(True)
+        desc.setStyleSheet("color: #4a5568; font-size: 11px;")
+        layout.addWidget(desc)
+
+        # Main content row: List on left, buttons on right
+        content_row = QHBoxLayout()
+
+        self.track_list = QListWidget()
+        self.track_list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.populate_list()
+        self.track_list.currentRowChanged.connect(self.update_button_states)
+        content_row.addWidget(self.track_list, stretch=1)
+
+        # Action Buttons on right
+        btn_box = QVBoxLayout()
+        btn_box.setSpacing(8)
+
+        self.set_default_btn = QPushButton("⭐ Set as Default")
+        self.set_default_btn.setToolTip("Move selected track to the top as the primary default track.")
+        self.set_default_btn.clicked.connect(self.set_selected_as_default)
+        btn_box.addWidget(self.set_default_btn)
+
+        self.move_up_btn = QPushButton("▲ Move Up")
+        self.move_up_btn.clicked.connect(self.move_up)
+        btn_box.addWidget(self.move_up_btn)
+
+        self.move_down_btn = QPushButton("▼ Move Down")
+        self.move_down_btn.clicked.connect(self.move_down)
+        btn_box.addWidget(self.move_down_btn)
+
+        btn_box.addSpacing(10)
+
+        self.delete_btn = QPushButton("🗑️ Delete Track")
+        self.delete_btn.setStyleSheet("color: #E53E3E;")
+        self.delete_btn.setToolTip("Exclude this audio track from the final output file.")
+        self.delete_btn.clicked.connect(self.delete_selected)
+        btn_box.addWidget(self.delete_btn)
+
+        self.reset_btn = QPushButton("🔄 Reset to Original")
+        self.reset_btn.setToolTip("Restore original source track order and inclusions.")
+        self.reset_btn.clicked.connect(self.reset_original)
+        btn_box.addWidget(self.reset_btn)
+
+        btn_box.addStretch()
+        content_row.addLayout(btn_box)
+        layout.addLayout(content_row)
+
+        # Bottom Buttons
+        bottom_row = QHBoxLayout()
+        bottom_row.addStretch()
+
+        cancel_btn = QPushButton("Cancel")
+        cancel_btn.clicked.connect(self.reject)
+        bottom_row.addWidget(cancel_btn)
+
+        self.apply_btn = QPushButton("Apply & Save Order")
+        self.apply_btn.setStyleSheet("background-color: #0284C7; color: white; font-weight: bold; padding: 6px 14px; border-radius: 4px;")
+        self.apply_btn.clicked.connect(self.accept)
+        bottom_row.addWidget(self.apply_btn)
+
+        layout.addLayout(bottom_row)
+        self.update_button_states()
+
+    def populate_list(self):
+        self.track_list.clear()
+        for idx, t in enumerate(self.tracks):
+            codec = str(t.get("codec", "unknown")).upper()
+            ch = t.get("channels", 2)
+            sr = t.get("sample_rate", 48000)
+            lang = t.get("language", "und")
+            orig_idx = t.get("audio_index", idx)
+            ch_str = "5.1" if ch == 6 else ("7.1" if ch == 8 else f"{ch}.0")
+
+            if idx == 0:
+                label_text = f"★ [DEFAULT] Track 1: {codec} ({ch_str}ch, {sr}Hz, lang={lang})  [Source ID: {orig_idx}]"
+            else:
+                label_text = f"   Track {idx+1}: {codec} ({ch_str}ch, {sr}Hz, lang={lang})  [Source ID: {orig_idx}]"
+
+            item = QListWidgetItem(label_text)
+            item.setData(Qt.UserRole, t)
+            if idx == 0:
+                item.setFont(QFont("Segoe UI", 10, QFont.Bold))
+                item.setForeground(QColor("#0284C7"))
+            self.track_list.addItem(item)
+
+    def set_selected_as_default(self):
+        row = self.track_list.currentRow()
+        if row > 0:
+            track = self.tracks.pop(row)
+            self.tracks.insert(0, track)
+            self.populate_list()
+            self.track_list.setCurrentRow(0)
+
+    def move_up(self):
+        row = self.track_list.currentRow()
+        if row > 0:
+            self.tracks[row], self.tracks[row - 1] = self.tracks[row - 1], self.tracks[row]
+            self.populate_list()
+            self.track_list.setCurrentRow(row - 1)
+
+    def move_down(self):
+        row = self.track_list.currentRow()
+        if 0 <= row < len(self.tracks) - 1:
+            self.tracks[row], self.tracks[row + 1] = self.tracks[row + 1], self.tracks[row]
+            self.populate_list()
+            self.track_list.setCurrentRow(row + 1)
+
+    def delete_selected(self):
+        row = self.track_list.currentRow()
+        if 0 <= row < len(self.tracks):
+            if len(self.tracks) <= 1:
+                QMessageBox.warning(self, "Cannot Delete", "At least one audio track must remain.")
+                return
+            del self.tracks[row]
+            self.populate_list()
+            new_row = min(row, len(self.tracks) - 1)
+            self.track_list.setCurrentRow(new_row)
+
+    def reset_original(self):
+        self.tracks = [dict(s) for s in self.original_streams]
+        self.populate_list()
+        self.track_list.setCurrentRow(0)
+
+    def update_button_states(self):
+        row = self.track_list.currentRow()
+        n = len(self.tracks)
+        has_sel = 0 <= row < n
+        self.set_default_btn.setEnabled(has_sel and row > 0)
+        self.move_up_btn.setEnabled(has_sel and row > 0)
+        self.move_down_btn.setEnabled(has_sel and row < n - 1)
+        self.delete_btn.setEnabled(has_sel and n > 1)
+
+    def get_configured_tracks(self) -> List[Dict[str, Any]]:
+        return self.tracks
+
+
 class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
     """Main Application Window for StereoForge."""
 
@@ -400,6 +566,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         self.input_file: Optional[Path] = None
         self.right_file: Optional[Path] = None
         self.worker: Optional[WorkerThread] = None
+        self.current_profile: Optional[MediaProfile] = None
         self.current_audio_streams: List[Dict[str, Any]] = []
 
         self.batch_jobs = []
@@ -665,6 +832,14 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         self.audio_input_combo.setVisible(False)
         self.audio_input_combo.currentIndexChanged.connect(self.on_audio_input_changed)
         self.audio_input_row.addWidget(self.audio_input_combo, stretch=1)
+
+        # Button: Change Default Audio (only appears if there are 2 or more audio tracks)
+        self.change_default_audio_btn = QPushButton("Change Default Audio...")
+        self.change_default_audio_btn.setToolTip("Rearrange track priority, set primary default audio track for AVR/Blu-ray players, or delete unwanted tracks.")
+        self.change_default_audio_btn.setVisible(False)
+        self.change_default_audio_btn.clicked.connect(self.open_audio_track_manager)
+        self.audio_input_row.addWidget(self.change_default_audio_btn)
+
         out_layout.addLayout(self.audio_input_row)
 
         # Audio Output Row
@@ -1404,18 +1579,24 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
                 except Exception:
                     self.update_audio_ui(None)
 
-    def update_audio_ui(self, profile: Optional[MediaProfile] = None):
+    def update_audio_ui(self, profile: Optional[MediaProfile] = None, preserve_custom_audio: bool = False):
         """Updates the Audio Input and Audio Output controls per specification:
         1. Single audio input: show as text label (no drop down menu). Two or more: show drop down menu.
         2. Audio Output: drop down menu (Passthrough, DTS-HD MA, Dolby TrueHD). Default: Passthrough.
         3. If LPCM is detected: default to DTS-HD MA and inform user it will be encoded unless changed.
         4. Audio Output options: Passthrough, DTS-HD MA, Dolby TrueHD.
+        5. Change Default Audio button: only appears when there are 2 or more audio tracks.
         """
-        self.current_audio_streams = profile.audio_streams if (profile and profile.audio_streams) else []
+        if profile is not None:
+            self.current_profile = profile
+        if not preserve_custom_audio:
+            self.current_audio_streams = profile.audio_streams if (profile and profile.audio_streams) else []
+
         n = len(self.current_audio_streams)
 
         if n == 0:
             self.audio_input_combo.setVisible(False)
+            self.change_default_audio_btn.setVisible(False)
             self.audio_input_label.setVisible(True)
             self.audio_input_label.setText("None (No audio streams detected)")
             self.audio_input_label.setStyleSheet("color: #718096; font-style: italic;")
@@ -1435,6 +1616,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         if n == 1:
             # 1) Single audio input: NO drop down menu, show clean text label
             self.audio_input_combo.setVisible(False)
+            self.change_default_audio_btn.setVisible(False)
             self.audio_input_label.setVisible(True)
             s = self.current_audio_streams[0]
             c = str(s.get("codec", "unknown")).upper()
@@ -1445,18 +1627,25 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
             self.audio_input_label.setText(f"Track 1: {c} ({ch_str}ch, {sr}Hz, {lang})")
             self.audio_input_label.setStyleSheet("color: #2d3748; font-weight: bold;")
         else:
-            # 1) Two or more audio inputs: show drop down menu
+            # 1) Two or more audio inputs: show drop down menu & Change Default Audio button
             self.audio_input_label.setVisible(False)
             self.audio_input_combo.setVisible(True)
+            self.change_default_audio_btn.setVisible(True)
             self.audio_input_combo.blockSignals(True)
             self.audio_input_combo.clear()
-            self.audio_input_combo.addItem(f"All Tracks ({n} streams detected)", userData=None)
+
+            top = self.current_audio_streams[0]
+            top_c = str(top.get("codec", "unknown")).upper()
+            top_ch = "5.1" if top.get("channels") == 6 else ("7.1" if top.get("channels") == 8 else f"{top.get('channels')}.0")
+            self.audio_input_combo.addItem(f"All Tracks ({n} streams — Default: Track 1 {top_c} {top_ch}ch)", userData=None)
+
             for idx, s in enumerate(self.current_audio_streams):
                 c = str(s.get("codec", "unknown")).upper()
                 ch = s.get("channels", 2)
                 lang = s.get("language", "und")
                 ch_str = "5.1" if ch == 6 else ("7.1" if ch == 8 else f"{ch}.0")
-                self.audio_input_combo.addItem(f"Track {idx+1}: {c} ({ch_str}ch, {lang})", userData=s.get("audio_index", idx))
+                prefix = f"Track {idx+1} [Default]:" if idx == 0 else f"Track {idx+1}:"
+                self.audio_input_combo.addItem(f"{prefix} {c} ({ch_str}ch, {lang})", userData=s.get("audio_index", idx))
             self.audio_input_combo.setCurrentIndex(0)
             self.audio_input_combo.blockSignals(False)
 
@@ -1473,6 +1662,20 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
             self.audio_info_note.setText("ℹ️ Passthrough: Encoded audio streams will pass through bit-perfect without re-encoding.")
             self.audio_info_note.setStyleSheet("color: #4a5568; font-size: 11px; font-style: italic;")
         self.audio_output_combo.blockSignals(False)
+
+    def open_audio_track_manager(self):
+        """Opens interactive Audio Track Manager allowing users to reorder streams, set default, or delete tracks."""
+        if not self.current_audio_streams or len(self.current_audio_streams) < 2:
+            return
+        dlg = AudioTrackManagerDialog(self.current_audio_streams, parent=self)
+        if dlg.exec():
+            self.current_audio_streams = dlg.get_configured_tracks()
+            self.update_audio_ui(self.current_profile, preserve_custom_audio=True)
+            if self.current_audio_streams:
+                top = self.current_audio_streams[0]
+                top_c = str(top.get("codec", "")).upper()
+                top_ch = "5.1" if top.get("channels") == 6 else ("7.1" if top.get("channels") == 8 else f"{top.get('channels')}.0")
+                self.log(f"🎵 Audio configuration updated: Primary Default is now Track 1: {top_c} ({top_ch}ch)")
 
     def on_audio_output_changed(self):
         """Provides instant explanatory feedback when the user changes the Audio Output mode."""
@@ -1683,7 +1886,8 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
             engine_mode=selected_engine,
             chapter_interval_minutes=chap_interval,
             lossless_audio_format=selected_lossless,
-            selected_audio_track=selected_track
+            selected_audio_track=selected_track,
+            custom_audio_streams=self.current_audio_streams if self.current_audio_streams else None
         )
 
         self.start_btn.setEnabled(False)

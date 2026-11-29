@@ -345,7 +345,8 @@ class MuxerEngine:
         fps: Optional[str] = None,
         chapters: Optional[List[Chapter]] = None,
         chapter_interval_minutes: Optional[int] = None,
-        selected_audio_track: Optional[int] = None
+        selected_audio_track: Optional[int] = None,
+        custom_audio_streams: Optional[List[Dict[str, Any]]] = None
     ) -> bool:
         """Packs Base View + Right Eye into a clean stereoscopic Matroska container."""
         fps_str = str(fps) if fps else "24000/1001"
@@ -413,6 +414,15 @@ class MuxerEngine:
             # Ingest audio without duplicating the original video
             if selected_audio_track is not None:
                 cmd.extend(["--audio-tracks", str(selected_audio_track), "-D", str(audio_source_path)])
+            elif custom_audio_streams:
+                track_ids = [str(s.get("audio_index", idx)) for idx, s in enumerate(custom_audio_streams)]
+                cmd.extend(["--audio-tracks", ",".join(track_ids)])
+                cmd.extend(["--default-track-flag", f"{track_ids[0]}:yes"])
+                for other_tid in track_ids[1:]:
+                    cmd.extend(["--default-track-flag", f"{other_tid}:no"])
+                order_spec = ["0:0"] + [f"1:{tid}" for tid in track_ids]
+                cmd.extend(["--track-order", ",".join(order_spec)])
+                cmd.extend(["-D", str(audio_source_path)])
             else:
                 cmd.extend(["-D", str(audio_source_path)])
 

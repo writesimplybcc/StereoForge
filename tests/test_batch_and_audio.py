@@ -510,3 +510,95 @@ def test_audio_input_and_output_ui_logic():
     assert gui.audio_output_combo.currentText() == "DTS-HD MA"
     assert "LPCM audio detected" in gui.audio_info_note.text()
 
+
+def test_audio_track_reordering_and_deletion():
+    """Verifies that Change Default Audio dialog can reorder 5.1 to primary default and delete tracks."""
+    import os
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PySide6.QtWidgets import QApplication
+    from stereoforge.ui.app import StereoForgeWindow, AudioTrackManagerDialog
+    from stereoforge.pipeline.ingest import MediaProfile, StereoFormat
+    from stereoforge.pipeline.muxer import MuxerEngine
+
+    app = QApplication.instance() or QApplication([])
+    gui = StereoForgeWindow()
+
+    # Initial tracks: Track 0 is MP3 (2ch), Track 1 is AC-3 (6ch 5.1)
+    tracks = [
+        {"audio_index": 0, "codec": "mp3", "channels": 2, "sample_rate": 48000, "language": "eng"},
+        {"audio_index": 1, "codec": "ac3", "channels": 6, "sample_rate": 48000, "language": "eng"}
+    ]
+
+    prof = MediaProfile(
+        path=Path("sample.mp4"),
+        width=1920, height=1080, fps=24.0, fps_str="24", duration=100.0,
+        codec="h264", pix_fmt="yuv420p", is_10bit=False, is_hdr=False,
+        stereo_format=StereoFormat.HALF_SBS,
+        audio_tracks=2, subtitle_tracks=0,
+        audio_streams=tracks
+    )
+
+    # 1. Verify button is shown when 2 tracks are present
+    gui.update_audio_ui(prof)
+    assert gui.change_default_audio_btn.isHidden() is False
+
+    # 2. Test AudioTrackManagerDialog reordering
+    dlg = AudioTrackManagerDialog(tracks, parent=gui)
+    assert dlg.track_list.count() == 2
+
+    # Select Track 2 (5.1 AC3) and set as Default
+    dlg.track_list.setCurrentRow(1)
+    dlg.set_selected_as_default()
+
+    reordered = dlg.get_configured_tracks()
+    assert len(reordered) == 2
+    # First track must now be the 5.1 AC-3 track!
+    assert reordered[0]["codec"] == "ac3" and reordered[0]["channels"] == 6
+    assert reordered[1]["codec"] == "mp3" and reordered[1]["channels"] == 2
+
+    # 3. Test Deleting the stereo MP3 track (so only 5.1 remains)
+    dlg.track_list.setCurrentRow(1)
+    dlg.delete_selected()
+    filtered = dlg.get_configured_tracks()
+    assert len(filtered) == 1
+    assert filtered[0]["codec"] == "ac3" and filtered[0]["channels"] == 6
+
+    # 4. Verify tsMuxeR Blu-ray meta generation respects custom stream order
+    muxer = MuxerEngine()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        base_video = tmp_path / "base.264"
+        dep_mvc = tmp_path / "dep.mvc"
+        out_iso = tmp_path / "output.iso"
+        base_video.write_bytes(b"\x00\x00\x00\x01\x67")
+        dep_mvc.write_bytes(b"\x00\x00\x00\x01\x20")
+
+        saved_meta = []
+        def mock_run(cmd, *args, **kwargs):
+            if any(str(a).endswith(".meta") for a in cmd):
+                p = next(Path(a) for a in cmd if str(a).endswith(".meta"))
+                saved_meta.append(p.read_text(encoding="utf-8"))
+            return MagicMock(returncode=0)
+
+        with patch("subprocess.run", side_effect=mock_run):
+            with patch.object(muxer, "is_tsmuxer_available", return_value=True):
+                success = muxer.mux_3d_bluray(
+                    base_video_path=base_video,
+                    dependent_mvc_path=dep_mvc,
+                    output_dir_or_iso=out_iso,
+                    audio_source_path=base_video,
+                    audio_streams=reordered,  # 5.1 AC-3 first, 2.0 MP3 second
+                    fps="23.976"
+                )
+
+        assert success is True
+        assert len(saved_meta) == 1
+        meta_text = saved_meta[0]
+
+        # Verify A_AC3 comes BEFORE A_MP3 (meaning 5.1 is PID 0x1100 Default on Blu-ray)
+        idx_ac3 = meta_text.find("A_AC3")
+        idx_mp3 = meta_text.find("A_MP3") if "A_MP3" in meta_text else meta_text.find("temp_tsmuxer_audio_0")
+        assert idx_ac3 != -1
+        if idx_mp3 != -1:
+            assert idx_ac3 < idx_mp3
+

@@ -36,6 +36,7 @@ class EncodeJob:
     chapter_interval_minutes: Optional[int] = 5
     lossless_audio_format: str = "dtshd-ma"  # "passthrough", "dtshd-ma", or "truehd"
     selected_audio_track: Optional[int] = None  # None = all tracks, int = specific track index
+    custom_audio_streams: Optional[List[Dict[str, Any]]] = None  # Reordered / filtered audio tracks
 
 
 @dataclass
@@ -174,7 +175,7 @@ class StereoForgePipeline:
                     dependent_mvc_path=dep_mvc,
                     output_dir_or_iso=job.output_file,
                     audio_source_path=job.input_file,
-                    audio_streams=profile.audio_streams,
+                    audio_streams=job.custom_audio_streams or profile.audio_streams,
                     subtitle_streams=profile.subtitle_streams,
                     fps=str(round(profile.fps, 3)),
                     chapter_interval_minutes=job.chapter_interval_minutes if job.chapter_interval_minutes is not None else 5,
@@ -200,8 +201,18 @@ class StereoForgePipeline:
                         str(interleaved_264)
                     ])
                     if job.input_file and job.input_file.exists():
+                        streams = job.custom_audio_streams if job.custom_audio_streams is not None else profile.audio_streams
                         if job.selected_audio_track is not None:
                             cmd_mkv.extend(["--audio-tracks", str(job.selected_audio_track), "-D", str(job.input_file)])
+                        elif streams:
+                            track_ids = [str(s.get("audio_index", idx)) for idx, s in enumerate(streams)]
+                            cmd_mkv.extend(["--audio-tracks", ",".join(track_ids)])
+                            cmd_mkv.extend(["--default-track-flag", f"{track_ids[0]}:yes"])
+                            for other_tid in track_ids[1:]:
+                                cmd_mkv.extend(["--default-track-flag", f"{other_tid}:no"])
+                            order_spec = ["0:0"] + [f"1:{tid}" for tid in track_ids]
+                            cmd_mkv.extend(["--track-order", ",".join(order_spec)])
+                            cmd_mkv.extend(["-D", str(job.input_file)])
                         else:
                             cmd_mkv.extend(["-D", str(job.input_file)])
 
@@ -228,7 +239,8 @@ class StereoForgePipeline:
                             title=job.title,
                             fps=str(round(profile.fps, 3)),
                             chapter_interval_minutes=job.chapter_interval_minutes,
-                            selected_audio_track=job.selected_audio_track
+                            selected_audio_track=job.selected_audio_track,
+                            custom_audio_streams=job.custom_audio_streams
                         )
                 else:
                     mux_success = self.muxer.mux_3d_mkv(
@@ -239,7 +251,8 @@ class StereoForgePipeline:
                         title=job.title,
                         fps=str(round(profile.fps, 3)),
                         chapter_interval_minutes=job.chapter_interval_minutes,
-                        selected_audio_track=job.selected_audio_track
+                        selected_audio_track=job.selected_audio_track,
+                        custom_audio_streams=job.custom_audio_streams
                     )
 
             elapsed = time.time() - start_time
