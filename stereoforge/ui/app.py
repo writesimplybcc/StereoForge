@@ -753,8 +753,8 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         engine_row.addWidget(QLabel("Engine Mode:"))
         self.engine_mode_combo = QComboBox()
         self.engine_mode_combo.addItems([
-            "🔬 True MVC Inter-View Engine (stereoforge-core) - Recommended",
-            "🚀 GPU Hardware Turbo (Fastest Simulcast, No Inter-View Savings)"
+            "🚀 High-Compatibility Dual-Stream (Recommended for VLC4MVC, Quest, Vision Pro)",
+            "🔬 Native C stereoforge-core (True MVC - For 3D Blu-ray ISOs)"
         ])
         engine_row.addWidget(self.engine_mode_combo, stretch=1)
         set_layout.addLayout(engine_row)
@@ -1082,7 +1082,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
 
         sel_controls_row.addWidget(QLabel("Engine:"))
         self.sel_eng_combo = QComboBox()
-        self.sel_eng_combo.addItems(["True MVC (stereoforge-core)", "GPU Hardware Turbo"])
+        self.sel_eng_combo.addItems(["🚀 GPU Turbo (Dual-Stream)", "🔬 True MVC (stereoforge-core)"])
         self.sel_eng_combo.currentIndexChanged.connect(self.on_selected_job_engine_changed)
         sel_controls_row.addWidget(self.sel_eng_combo)
 
@@ -1208,7 +1208,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
             return
 
         output_format = "mkv"
-        engine_mode = "native_mvc"
+        engine_mode = "gpu_turbo"
         bitrate = 35
         auto_fix = False
 
@@ -1251,7 +1251,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
 
         folder_path = Path(folder)
         output_format = "mkv"
-        engine_mode = "native_mvc"
+        engine_mode = "gpu_turbo"
         bitrate = 35
         auto_fix = False
         suffix = self.batch_suffix_edit.text().strip() if hasattr(self, "batch_suffix_edit") else "_3D"
@@ -1410,7 +1410,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         else:
             self.sel_audio_combo.setCurrentIndex(0)
 
-        self.sel_eng_combo.setCurrentIndex(0 if job.engine_mode == "native_mvc" else 1)
+        self.sel_eng_combo.setCurrentIndex(1 if job.engine_mode == "native_mvc" else 0)
         self.sel_auto_fix_cb.setChecked(bool(job.auto_detect_inverted_eyes))
 
         # Output Filename Edit
@@ -1549,7 +1549,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         job._customized = False
 
         output_format = "mkv"
-        engine_mode = "native_mvc"
+        engine_mode = "gpu_turbo"
         bitrate = 35
         auto_fix = False
         suffix = self.batch_suffix_edit.text().strip() if hasattr(self, "batch_suffix_edit") else "_3D"
@@ -1588,7 +1588,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
             return
         job = self.batch_jobs[idx]
         job._customized = True
-        job.engine_mode = "native_mvc" if self.sel_eng_combo.currentIndex() == 0 else "gpu_turbo"
+        job.engine_mode = "native_mvc" if self.sel_eng_combo.currentIndex() == 1 else "gpu_turbo"
         self.update_batch_table_row(idx)
 
     def on_selected_job_auto_fix_changed(self):
@@ -2418,7 +2418,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
 
         custom_title = self.title_edit.text().strip() or None
 
-        selected_engine = "gpu_turbo" if self.engine_mode_combo.currentIndex() == 1 else "native_mvc"
+        selected_engine = "native_mvc" if self.engine_mode_combo.currentIndex() == 1 else "gpu_turbo"
 
         chap_mode = self.chapter_mode_combo.currentIndex()
         if chap_mode == 0:

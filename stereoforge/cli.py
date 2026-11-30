@@ -18,7 +18,7 @@ def scan_batch_jobs(
     strict_bluray: bool = False,
     swap_eyes: bool = False,
     auto_detect_inverted_eyes: bool = True,
-    engine_mode: str = "native_mvc",
+    engine_mode: str = "gpu_turbo",
     lossless_audio_format: str = "dtshd-ma"
 ) -> List[EncodeJob]:
     """Scans a directory for 3D video files and constructs EncodeJobs, auto-pairing dual files."""
@@ -110,9 +110,9 @@ def main():
     parser.add_argument("--no-check-parity", dest="check_parity", action="store_false", help="Disable automated inverted eye check")
     parser.add_argument(
         "--engine",
-        choices=["native_mvc", "gpu_turbo"],
-        default="native_mvc",
-        help="Encoding engine mode: 'native_mvc' (default: True space-saving MVC inter-view injection) or 'gpu_turbo' (fast GPU simulcast)"
+        choices=["gpu_turbo", "native_mvc"],
+        default="gpu_turbo",
+        help="Encoding engine mode: 'gpu_turbo' (default: Fast Dual-Stream for VLC4MVC & VR) or 'native_mvc' (True MVC for 3D Blu-ray ISOs)"
     )
     parser.add_argument("--title", type=str, help="Optional container title metadata")
     parser.add_argument(

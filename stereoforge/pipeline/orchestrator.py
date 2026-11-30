@@ -32,7 +32,7 @@ class EncodeJob:
     title: Optional[str] = None
     layout_override: Optional[StereoFormat] = None
     auto_detect_inverted_eyes: bool = False
-    engine_mode: str = "native_mvc"  # "native_mvc" (default) or "gpu_turbo"
+    engine_mode: str = "gpu_turbo"  # "gpu_turbo" (default) or "native_mvc"
     chapter_interval_minutes: Optional[int] = 5
     lossless_audio_format: str = "dtshd-ma"  # "passthrough", "dtshd-ma", or "truehd"
     selected_audio_track: Optional[int] = None  # None = all tracks, int = specific track index
@@ -128,7 +128,7 @@ class StereoForgePipeline:
         manifest_json = temp_dir / "frame_manifest.json"
         dep_264 = temp_dir / "dependent_right.264"
         is_iso = job.output_file.suffix.lower() in (".iso", ".m2ts") or job.output_file.is_dir() or not job.output_file.suffix
-        dep_mvc = (temp_dir / "dependent_right.mvc") if (is_iso or job.engine_mode == "native_mvc") else None
+        dep_mvc = (temp_dir / "dependent_right.mvc") if is_iso else None
 
         if is_iso and not (23.97 <= profile.fps <= 24.01):
             report(
@@ -211,87 +211,17 @@ class StereoForgePipeline:
                 )
             else:
                 report("Muxing: Packaging 3D stereoscopic Matroska (.mkv) with mkvmerge...", 0.85)
-                if job.engine_mode == "native_mvc" and dep_mvc and dep_mvc.exists():
-                    from stereoforge.pipeline.muxer import interleave_mvc_streams, find_mkvmerge
-                    from stereoforge.pipeline.chapters import extract_chapters, create_ogm_chapters_file
-                    interleaved_264 = temp_dir / "interleaved_mvc.264"
-                    interleave_mvc_streams(base_264, dep_mvc, interleaved_264)
-                    mkvmerge_bin = find_mkvmerge()
-                    cmd_mkv = [mkvmerge_bin, "-o", str(job.output_file)]
-                    if job.title:
-                        cmd_mkv.extend(["--title", job.title])
-                    fps_str = str(round(profile.fps, 3))
-                    cmd_mkv.extend([
-                        "--default-duration", f"0:{fps_str}fps",
-                        "--track-name", "0:3D MVC Video (Left 2D Base + Right MVC)",
-                        "--display-dimensions", "0:1920x1080",
-                        str(interleaved_264)
-                    ])
-                    if job.input_file and job.input_file.exists():
-                        streams = job.custom_audio_streams if job.custom_audio_streams is not None else profile.audio_streams
-                        actual_a_ids = get_mkvmerge_audio_track_ids(mkvmerge_bin, job.input_file)
-                        if job.selected_audio_track is not None:
-                            sel_idx = job.selected_audio_track
-                            mkv_tid = str(actual_a_ids[sel_idx]) if (actual_a_ids and sel_idx < len(actual_a_ids)) else str(sel_idx + 1)
-                            cmd_mkv.extend(["--audio-tracks", mkv_tid, "-D", str(job.input_file)])
-                        elif streams:
-                            track_ids = []
-                            for idx, s in enumerate(streams):
-                                a_idx = s.get("audio_index", idx)
-                                if actual_a_ids and a_idx < len(actual_a_ids):
-                                    track_ids.append(str(actual_a_ids[a_idx]))
-                                else:
-                                    track_ids.append(str(a_idx + 1))
-                            cmd_mkv.extend(["--audio-tracks", ",".join(track_ids)])
-                            cmd_mkv.extend(["--default-track-flag", f"{track_ids[0]}:yes"])
-                            for other_tid in track_ids[1:]:
-                                cmd_mkv.extend(["--default-track-flag", f"{other_tid}:no"])
-                            order_spec = ["0:0"] + [f"1:{tid}" for tid in track_ids]
-                            cmd_mkv.extend(["--track-order", ",".join(order_spec)])
-                            cmd_mkv.extend(["-D", str(job.input_file)])
-                        else:
-                            cmd_mkv.extend(["-D", str(job.input_file)])
-
-                    # Add chapters to mkvmerge command
-                    chapters = extract_chapters(job.input_file) if job.input_file else []
-                    temp_chap = temp_dir / "temp_chapters.txt"
-                    if chapters:
-                        create_ogm_chapters_file(chapters, temp_chap)
-                        cmd_mkv.extend(["--chapters", str(temp_chap)])
-                    elif job.chapter_interval_minutes and job.chapter_interval_minutes > 0:
-                        cmd_mkv.extend(["--generate-chapters", f"interval:{job.chapter_interval_minutes}m"])
-
-                    try:
-                        import subprocess
-                        res = subprocess.run(cmd_mkv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                        if res.returncode not in (0, 1):
-                            raise RuntimeError(f"mkvmerge exited with status {res.returncode}: {res.stderr}")
-                        mux_success = True
-                    except Exception as e:
-                        print(f"[StereoForge] Interleaved MKV muxing failed ({e}), falling back to standard dual-track...")
-                        mux_success = self.muxer.mux_3d_mkv(
-                            base_video_path=base_264,
-                            dependent_video_path=dep_264 if dep_264.exists() else dep_mvc,
-                            output_mkv_path=job.output_file,
-                            audio_source_path=job.input_file,
-                            title=job.title,
-                            fps=str(round(profile.fps, 3)),
-                            chapter_interval_minutes=job.chapter_interval_minutes,
-                            selected_audio_track=job.selected_audio_track,
-                            custom_audio_streams=job.custom_audio_streams
-                        )
-                else:
-                    mux_success = self.muxer.mux_3d_mkv(
-                        base_video_path=base_264,
-                        dependent_video_path=dep_264,
-                        output_mkv_path=job.output_file,
-                        audio_source_path=job.input_file,
-                        title=job.title,
-                        fps=str(round(profile.fps, 3)),
-                        chapter_interval_minutes=job.chapter_interval_minutes,
-                        selected_audio_track=job.selected_audio_track,
-                        custom_audio_streams=job.custom_audio_streams
-                    )
+                mux_success = self.muxer.mux_3d_mkv(
+                    base_video_path=base_264,
+                    dependent_video_path=dep_264,
+                    output_mkv_path=job.output_file,
+                    audio_source_path=job.input_file,
+                    title=job.title,
+                    fps=str(round(profile.fps, 3)),
+                    chapter_interval_minutes=job.chapter_interval_minutes,
+                    selected_audio_track=job.selected_audio_track,
+                    custom_audio_streams=job.custom_audio_streams
+                )
 
             elapsed = time.time() - start_time
             if mux_success:
