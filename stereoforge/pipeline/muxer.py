@@ -384,7 +384,11 @@ def interleave_mvc_streams(base_path: Path, dependent_path: Path, output_path: P
             if nal_type == 9:  # AUD
                 is_new_au = True
             elif nal_type in (1, 5, 20):  # VCL slice
-                if len(nal) > sc_len + 1 and (nal[sc_len + 1] & 0x80) != 0:
+                # For standard AVC (types 1, 5), slice header starts at sc_len + 1.
+                # For MVC slice extension (type 20), nal_unit_header_mvc_extension is 3 bytes,
+                # so the slice header starts at sc_len + 4.
+                sh_offset = sc_len + 4 if nal_type == 20 else sc_len + 1
+                if len(nal) > sh_offset and (nal[sh_offset] & 0x80) != 0:
                     if has_slice:
                         is_new_au = True
                 elif not has_slice:
