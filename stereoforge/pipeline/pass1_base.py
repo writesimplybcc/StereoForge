@@ -102,7 +102,8 @@ def get_available_h264_encoders(ffmpeg_bin: str = "ffmpeg") -> list[tuple[str, s
 def get_h264_encoder_options(
     encoder: str,
     bitrate_kbps: int,
-    strict_bluray: bool = True
+    strict_bluray: bool = True,
+    fps: float = 24.0
 ) -> list[str]:
     """Returns optimized FFmpeg encoding arguments for the given H.264 encoder."""
     args = ["-c:v", encoder, "-b:v", f"{bitrate_kbps}k"]
@@ -121,13 +122,17 @@ def get_h264_encoder_options(
 
     if strict_bluray:
         # Enforce Blu-ray Level 4.1 & VBV buffer constraints
+        # 1080p @ <=30fps fits in Level 4.1 (BD standard max 245,760 MB/s)
+        # 1080p @ >30fps (e.g. 50/60fps HFR) requires Level 4.2 (489,600 MB/s)
+        level = "4.1" if fps <= 30.5 else "4.2"
+        gop = max(1, int(round(fps)))
         args.extend([
             "-profile:v", "high",
-            "-level:v", "4.1",
+            "-level:v", level,
             "-maxrate", "35000k",
             "-bufsize", "30000k",
-            "-g", "24",  # Keyframe every 1 second
-            "-keyint_min", "24",
+            "-g", str(gop),  # Keyframe every 1 second
+            "-keyint_min", str(gop),
             "-sc_threshold", "0"
         ])
     return args
@@ -180,7 +185,7 @@ class BaseViewEncoder:
             "-vf", left_filter,
             "-pix_fmt", "yuv420p",
         ])
-        cmd.extend(get_h264_encoder_options(chosen_encoder, bitrate_kbps, strict_bluray=strict_bluray))
+        cmd.extend(get_h264_encoder_options(chosen_encoder, bitrate_kbps, strict_bluray=strict_bluray, fps=profile.fps))
         cmd.extend([
             "-an",  # Strip audio (audio is copied separately during muxing)
             "-f", "h264",

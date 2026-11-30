@@ -32,7 +32,7 @@ class EncodeJob:
     title: Optional[str] = None
     layout_override: Optional[StereoFormat] = None
     auto_detect_inverted_eyes: bool = False
-    engine_mode: str = "gpu_turbo"  # "gpu_turbo" (default) or "native_mvc"
+    engine_mode: str = "native_mvc"  # "native_mvc" (default: True MVC) or "gpu_turbo"
     chapter_interval_minutes: Optional[int] = 5
     lossless_audio_format: str = "dtshd-ma"  # "passthrough", "dtshd-ma", or "truehd"
     selected_audio_track: Optional[int] = None  # None = all tracks, int = specific track index
@@ -128,7 +128,7 @@ class StereoForgePipeline:
         manifest_json = temp_dir / "frame_manifest.json"
         dep_264 = temp_dir / "dependent_right.264"
         is_iso = job.output_file.suffix.lower() in (".iso", ".m2ts") or job.output_file.is_dir() or not job.output_file.suffix
-        dep_mvc = (temp_dir / "dependent_right.mvc") if is_iso else None
+        dep_mvc = (temp_dir / "dependent_right.mvc") if (is_iso or job.engine_mode == "native_mvc") else None
 
         if is_iso and not (23.97 <= profile.fps <= 24.01):
             report(
@@ -210,18 +210,32 @@ class StereoForgePipeline:
                     selected_audio_track=job.selected_audio_track
                 )
             else:
-                report("Muxing: Packaging 3D stereoscopic Matroska (.mkv) with mkvmerge...", 0.85)
-                mux_success = self.muxer.mux_3d_mkv(
-                    base_video_path=base_264,
-                    dependent_video_path=dep_264,
-                    output_mkv_path=job.output_file,
-                    audio_source_path=job.input_file,
-                    title=job.title,
-                    fps=str(round(profile.fps, 3)),
-                    chapter_interval_minutes=job.chapter_interval_minutes,
-                    selected_audio_track=job.selected_audio_track,
-                    custom_audio_streams=job.custom_audio_streams
-                )
+                if job.engine_mode == "native_mvc" and dep_mvc and dep_mvc.exists():
+                    report("Muxing: Packaging True 3D MVC Matroska (.mkv) with mkvmerge...", 0.85)
+                    mux_success = self.muxer.mux_3d_mvc_mkv(
+                        base_video_path=base_264,
+                        dependent_mvc_path=dep_mvc,
+                        output_mkv_path=job.output_file,
+                        audio_source_path=job.input_file,
+                        title=job.title,
+                        fps=str(round(profile.fps, 3)),
+                        chapter_interval_minutes=job.chapter_interval_minutes,
+                        selected_audio_track=job.selected_audio_track,
+                        custom_audio_streams=job.custom_audio_streams
+                    )
+                else:
+                    report("Muxing: Packaging 3D stereoscopic Matroska (.mkv) with mkvmerge...", 0.85)
+                    mux_success = self.muxer.mux_3d_mkv(
+                        base_video_path=base_264,
+                        dependent_video_path=dep_264,
+                        output_mkv_path=job.output_file,
+                        audio_source_path=job.input_file,
+                        title=job.title,
+                        fps=str(round(profile.fps, 3)),
+                        chapter_interval_minutes=job.chapter_interval_minutes,
+                        selected_audio_track=job.selected_audio_track,
+                        custom_audio_streams=job.custom_audio_streams
+                    )
 
             elapsed = time.time() - start_time
             if mux_success:

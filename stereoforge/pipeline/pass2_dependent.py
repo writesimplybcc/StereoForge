@@ -80,7 +80,7 @@ class DependentViewEncoder:
             "-vf", right_filter,
             "-pix_fmt", "yuv420p",
         ])
-        cmd.extend(get_h264_encoder_options(self.encoder, bitrate_kbps, strict_bluray=strict_bluray))
+        cmd.extend(get_h264_encoder_options(self.encoder, bitrate_kbps, strict_bluray=strict_bluray, fps=profile.fps))
         cmd.extend([
             "-an",
             "-f", "h264",

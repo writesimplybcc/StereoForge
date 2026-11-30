@@ -145,6 +145,47 @@ def test_interleave_mvc_streams():
         assert b"\x34\x01\x02\x03\x9b\x01" in out_bytes
 
 
+def test_inject_mvcc_into_mkv():
+    from stereoforge.pipeline.muxer import inject_mvcc_into_mkv, MuxerEngine
+    import subprocess
+    import json
+
+    muxer = MuxerEngine()
+    if not muxer.is_mkvmerge_available():
+        return
+
+    # Valid AVC frame with SPS (67), PPS (68), IDR (65)
+    valid_avc_frame = bytes.fromhex(
+        "000000016764000dacd94141fb011000000300100000030300f1429960"
+        "0000000168ebe3cb22c0"
+        "00000001658884002bfffef6737c0a6b6db095274d8013193096c805a1f9d747a3efaccc0410"
+    )
+
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        base = td_path / "base.264"
+        dep = td_path / "dep.mvc"
+        out_mkv = td_path / "out_mvc.mkv"
+
+        base.write_bytes(valid_avc_frame)
+        # Construct dummy dependent Annex B: Subset SPS (15), MVC Slice (20)
+        dep.write_bytes(
+            b"\x00\x00\x00\x01\x6f\x80\x00\x29\x01\x02\x03\x04\x05"
+            b"\x00\x00\x00\x01\x20\x80\x01\x02"
+        )
+
+        ok = muxer.mux_3d_mvc_mkv(base, dep, out_mkv, fps="24")
+        assert ok is True
+        assert out_mkv.exists()
+
+        res = subprocess.run([muxer.mkvmerge_bin, "-J", str(out_mkv)], capture_output=True, text=True, check=True)
+        data = json.loads(res.stdout)
+        props = data["tracks"][0]["properties"]
+        assert props.get("stereo_mode") == 13
+        cp = props.get("codec_private_data", "")
+        assert "6d766343" in cp  # mvcC box injected
+
+
 def test_encode_job_title_optional():
     from stereoforge.pipeline.orchestrator import EncodeJob
     job_default = EncodeJob(input_file=Path("in.mp4"), output_file=Path("out.mkv"))
@@ -431,6 +472,7 @@ if __name__ == "__main__":
     test_mvc_nal_header_packing()
     test_ingest_filter_generation()
     test_interleave_mvc_streams()
+    test_inject_mvcc_into_mkv()
     test_encode_job_title_optional()
     test_dual_files_matching()
     test_anaglyph_filter_generation()

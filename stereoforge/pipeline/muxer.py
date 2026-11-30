@@ -6,7 +6,7 @@ Automates:
 """
 
 from pathlib import Path
-from typing import List, Optional, Dict, Any, Tuple
+from typing import List, Optional, Dict, Any, Tuple, Union
 import subprocess
 import shutil
 import json
@@ -127,15 +127,206 @@ def find_subwoofa(preferred: Optional[str] = None) -> str:
     return "subwoofa"
 
 
-def interleave_mvc_streams(base_path: Path, dependent_path: Path, output_path: Path) -> Path:
-    """Interleaves Base View AVC and Dependent View MVC into a single Annex B stream.
+def _encode_vint(val: int, length: int) -> bytes:
+    res = bytearray(length)
+    v = val | (1 << (7 * length))
+    for i in range(length - 1, -1, -1):
+        res[i] = v & 0xFF
+        v >>= 8
+    return bytes(res)
+
+
+def inject_mvcc_into_mkv(mkv_path: Union[str, Path], subset_sps_bytes: bytes) -> bool:
+    """Injects an ISO/IEC 14496-15 mvcC box into the Matroska video track's CodecPrivate.
+
+    VLC4MVC's demuxer (matroska_segment_parse.cpp) and decoder (vlc4mvc.c) inspect
+    CodecPrivate to locate the MVC Subset SPS and activate stereoscopic 3D decoding.
+    By absorbing the expansion from the pre-allocated EBML Void (0xEC) placed by mkvmerge,
+    the file structure, clusters, and cue points remain 100% byte-aligned.
+    """
+    mkv_path = Path(mkv_path)
+    if not mkv_path.exists() or not subset_sps_bytes:
+        return False
+
+    try:
+        if subset_sps_bytes.startswith(b"\x00\x00\x00\x01"):
+            subset_sps_raw = subset_sps_bytes[4:]
+        elif subset_sps_bytes.startswith(b"\x00\x00\x01"):
+            subset_sps_raw = subset_sps_bytes[3:]
+        else:
+            subset_sps_raw = subset_sps_bytes
+
+        with open(mkv_path, "r+b") as f:
+            data = bytearray(f.read())
+
+        cp_pos = data.find(b"\x63\xa2")
+        if cp_pos == -1:
+            return False
+
+        pos = cp_pos + 2
+        first = data[pos]
+        mask = 0x80
+        vlen = 1
+        while not (first & mask):
+            mask >>= 1
+            vlen += 1
+            if vlen > 8:
+                return False
+        cp_sz = first & (mask - 1)
+        for i in range(1, vlen):
+            cp_sz = (cp_sz << 8) | data[pos + i]
+
+        cp_start = pos + vlen
+        cp_end = cp_start + cp_sz
+        current_cp = data[cp_start:cp_end]
+
+        if b"mvcC" in current_cp:
+            return True  # Already injected
+
+        # Parse avcC to extract SPS and PPS
+        sps_bytes = b""
+        pps_bytes = b""
+        if len(current_cp) >= 7 and current_cp[0] == 1:
+            num_sps = current_cp[5] & 0x1F
+            p = 6
+            if num_sps > 0 and p + 2 <= len(current_cp):
+                sps_len = int.from_bytes(current_cp[p:p+2], "big")
+                p += 2
+                sps_bytes = current_cp[p:p+sps_len]
+                p += sps_len
+            if p < len(current_cp):
+                num_pps = current_cp[p]
+                p += 1
+                if num_pps > 0 and p + 2 <= len(current_cp):
+                    pps_len = int.from_bytes(current_cp[p:p+2], "big")
+                    p += 2
+                    pps_bytes = current_cp[p:p+pps_len]
+
+        # Build mvcC box (ISO/IEC 14496-15)
+        mvcc_body = bytearray()
+        mvcc_body.append(0x01)  # configurationVersion
+        mvcc_body.append(0x80)  # profile: Stereo High (128)
+        mvcc_body.append(0x00)  # profile_compatibility
+        mvcc_body.append(0x29)  # level 4.1 (41)
+        mvcc_body.append(0xFF)  # lengthSizeMinusOne = 3 (4-byte NAL lengths)
+        mvcc_body.append(0x02)  # numOfSequenceParameterSetExtensions = 2
+        mvcc_body.extend(len(sps_bytes).to_bytes(2, "big"))
+        mvcc_body.extend(sps_bytes)
+        mvcc_body.extend(len(subset_sps_raw).to_bytes(2, "big"))
+        mvcc_body.extend(subset_sps_raw)
+        mvcc_body.append(0x01)  # numOfPictureParameterSets = 1
+        mvcc_body.extend(len(pps_bytes).to_bytes(2, "big"))
+        mvcc_body.extend(pps_bytes)
+
+        mvcc_box = (len(mvcc_body) + 8).to_bytes(4, "big") + b"mvcC" + bytes(mvcc_body)
+        expand_len = len(mvcc_box)
+
+        new_cp_sz = cp_sz + expand_len
+        if new_cp_sz < 127:
+            new_vlen = 1
+            new_cp_vint = bytes([0x80 | new_cp_sz])
+        else:
+            new_vlen = 2
+            new_cp_vint = bytes([0x40 | (new_cp_sz >> 8), new_cp_sz & 0xFF])
+
+        vlen_delta = new_vlen - vlen
+        net_expansion = expand_len + vlen_delta
+
+        # Locate EBML Void (0xEC) right after the track header
+        void_pos = data.find(b"\xec", cp_end)
+        if void_pos == -1 or void_pos > cp_end + 10000:
+            return False
+
+        vp = void_pos + 1
+        vfirst = data[vp]
+        vmask = 0x80
+        vvlen = 1
+        while not (vfirst & vmask):
+            vmask >>= 1
+            vvlen += 1
+            if vvlen > 8:
+                return False
+        void_sz = vfirst & (vmask - 1)
+        for i in range(1, vvlen):
+            void_sz = (void_sz << 8) | data[vp + i]
+
+        if void_sz < net_expansion + 8:
+            return False
+
+        new_void_sz = void_sz - net_expansion
+        if vvlen == 2:
+            new_void_vint = bytes([0x40 | (new_void_sz >> 8), new_void_sz & 0xFF])
+        elif vvlen == 1:
+            new_void_vint = bytes([0x80 | new_void_sz])
+        else:
+            new_void_vint = _encode_vint(new_void_sz, vvlen)
+
+        new_data = bytearray()
+        new_data.extend(data[:cp_pos+2])
+        new_data.extend(new_cp_vint)
+        new_data.extend(current_cp)
+        new_data.extend(mvcc_box)
+        new_data.extend(data[cp_end:void_pos])
+        new_data.extend(b"\xec")
+        new_data.extend(new_void_vint)
+        new_data.extend(bytes(new_void_sz))
+        new_data.extend(data[void_pos + 1 + vvlen + void_sz:])
+
+        # Update TrackEntry (0xAE) and Tracks (0x1654AE6B) sizes searching backwards from cp_pos
+        tr_p = new_data.rfind(b"\x16\x54\xae\x6b", 0, cp_pos)
+        if tr_p != -1:
+            tr_vp = tr_p + 4
+            tr_first = new_data[tr_vp]
+            tr_m = 0x80
+            tr_vlen = 1
+            while not (tr_first & tr_m):
+                tr_m >>= 1
+                tr_vlen += 1
+            tr_sz = tr_first & (tr_m - 1)
+            for i in range(1, tr_vlen):
+                tr_sz = (tr_sz << 8) | new_data[tr_vp + i]
+            new_tr_sz = tr_sz + net_expansion
+            if tr_vlen == 2:
+                new_data[tr_vp:tr_vp+2] = bytes([0x40 | (new_tr_sz >> 8), new_tr_sz & 0xFF])
+            elif tr_vlen == 1:
+                new_data[tr_vp] = 0x80 | new_tr_sz
+
+        te_p = new_data.rfind(b"\xae", tr_p if tr_p != -1 else 0, cp_pos)
+        if te_p != -1:
+            te_vp = te_p + 1
+            te_first = new_data[te_vp]
+            te_m = 0x80
+            te_vlen = 1
+            while not (te_first & te_m):
+                te_m >>= 1
+                te_vlen += 1
+            te_sz = te_first & (te_m - 1)
+            for i in range(1, te_vlen):
+                te_sz = (te_sz << 8) | new_data[te_vp + i]
+            new_te_sz = te_sz + net_expansion
+            if te_vlen == 2:
+                new_data[te_vp:te_vp+2] = bytes([0x40 | (new_te_sz >> 8), new_te_sz & 0xFF])
+            elif te_vlen == 1:
+                new_data[te_vp] = 0x80 | new_te_sz
+
+        with open(mkv_path, "wb") as f:
+            f.write(new_data)
+        return True
+    except Exception as e:
+        print(f"[StereoForge] Warning: mvcC injection failed ({e})")
+        return False
+
+
+def interleave_mvc_streams(base_path: Path, dependent_path: Path, output_path: Path) -> tuple[Path, Optional[bytes]]:
+    """Interleaves Base View AVC and Dependent View MVC access units into a single Annex B stream.
 
     Matroska / MakeMKV standard stores 3D MVC as a single video track where
     dependent MVC slices (NAL 20) immediately follow the corresponding base view slices
-    within each access unit (AU). This ensures standard 2D players (like VLC) display
-    an unsqueezed 16:9 1080p picture while 3D players access both stereoscopic eyes.
+    within each access unit (AU). Each access unit is preceded by an Access Unit Delimiter (AUD),
+    ensuring standard 2D players display an unsqueezed 16:9 1080p picture while 3D players
+    (like VLC4MVC and MakeMKV decoders) access both stereoscopic views.
     """
-    def read_nal_units(file_path: Path, chunk_size: int = 1024 * 1024):
+    def read_annexb_nals(file_path: Path, chunk_size: int = 4 * 1024 * 1024) -> list[bytes]:
         nals = []
         with open(file_path, "rb") as f:
             buf = bytearray()
@@ -151,17 +342,16 @@ def interleave_mvc_streams(base_path: Path, dependent_path: Path, output_path: P
                     idx = buf.find(b"\x00\x00\x01", i)
                     if idx == -1:
                         break
-                    if idx > 0 and buf[idx - 1] == 0:
-                        sc_list.append((idx - 1, 4))
-                    else:
-                        sc_list.append((idx, 3))
+                    sc_len = 4 if idx > 0 and buf[idx - 1] == 0 else 3
+                    sc_pos = idx - 1 if sc_len == 4 else idx
+                    sc_list.append((sc_pos, sc_len))
                     i = idx + 3
 
                 if len(sc_list) > 1:
                     for k in range(len(sc_list) - 1):
-                        sc_pos = sc_list[k][0]
-                        next_sc_pos = sc_list[k + 1][0]
-                        nals.append(bytes(buf[sc_pos:next_sc_pos]))
+                        sp = sc_list[k][0]
+                        ep = sc_list[k + 1][0]
+                        nals.append(bytes(buf[sp:ep]))
                     buf = buf[sc_list[-1][0]:]
 
             if buf:
@@ -171,57 +361,79 @@ def interleave_mvc_streams(base_path: Path, dependent_path: Path, output_path: P
                     idx = buf.find(b"\x00\x00\x01", i)
                     if idx == -1:
                         break
-                    if idx > 0 and buf[idx - 1] == 0:
-                        sc_list.append((idx - 1, 4))
-                    else:
-                        sc_list.append((idx, 3))
+                    sc_len = 4 if idx > 0 and buf[idx - 1] == 0 else 3
+                    sc_pos = idx - 1 if sc_len == 4 else idx
+                    sc_list.append((sc_pos, sc_len))
                     i = idx + 3
-                if sc_list:
-                    for k in range(len(sc_list)):
-                        sc_pos = sc_list[k][0]
-                        next_sc_pos = sc_list[k + 1][0] if k + 1 < len(sc_list) else len(buf)
-                        nals.append(bytes(buf[sc_pos:next_sc_pos]))
+                for k in range(len(sc_list)):
+                    sp = sc_list[k][0]
+                    ep = sc_list[k + 1][0] if k + 1 < len(sc_list) else len(buf)
+                    nals.append(bytes(buf[sp:ep]))
         return nals
 
-    base_nals = read_nal_units(base_path)
-    dep_nals = read_nal_units(dependent_path)
-
-    base_headers = []
-    base_slices = []
-    for nal in base_nals:
-        sc_len = 3 if nal[:3] == b"\x00\x00\x01" else 4
-        if len(nal) > sc_len:
+    def group_into_access_units(nals: list[bytes]) -> list[list[bytes]]:
+        access_units = []
+        current_au = []
+        has_slice = False
+        for nal in nals:
+            sc_len = 3 if nal[:3] == b"\x00\x00\x01" else 4
+            if len(nal) <= sc_len:
+                continue
             nal_type = nal[sc_len] & 0x1F
-            if nal_type in (1, 5):
-                base_slices.append(nal)
-            else:
-                base_headers.append(nal)
+            is_new_au = False
+            if nal_type == 9:  # AUD
+                is_new_au = True
+            elif nal_type in (1, 5, 20):  # VCL slice
+                if len(nal) > sc_len + 1 and (nal[sc_len + 1] & 0x80) != 0:
+                    if has_slice:
+                        is_new_au = True
+                elif not has_slice:
+                    pass
+                has_slice = True
+            elif nal_type in (7, 8, 14, 15):  # SPS, PPS, Subset SPS
+                if has_slice:
+                    is_new_au = True
+            if is_new_au and current_au:
+                access_units.append(current_au)
+                current_au = []
+                has_slice = (nal_type in (1, 5, 20))
+            current_au.append(nal)
+        if current_au:
+            access_units.append(current_au)
+        return access_units
 
-    dep_headers = []
-    dep_slices = []
+    base_nals = read_annexb_nals(base_path)
+    dep_nals = read_annexb_nals(dependent_path)
+
+    subset_sps_bytes: Optional[bytes] = None
     for nal in dep_nals:
         sc_len = 3 if nal[:3] == b"\x00\x00\x01" else 4
-        if len(nal) > sc_len:
-            nal_type = nal[sc_len] & 0x1F
-            if nal_type in (1, 5, 20):
-                dep_slices.append(nal)
-            else:
-                dep_headers.append(nal)
+        if len(nal) > sc_len and (nal[sc_len] & 0x1F) == 15:
+            subset_sps_bytes = nal[sc_len:]
+            break
 
+    base_aus = group_into_access_units(base_nals)
+    dep_aus = group_into_access_units(dep_nals)
+    total_frames = max(len(base_aus), len(dep_aus))
+
+    aud_delimiter = b"\x00\x00\x00\x01\x09\xf0"
     with open(output_path, "wb") as fout:
-        for h in base_headers:
-            fout.write(h)
-        for h in dep_headers:
-            fout.write(h)
+        for idx in range(total_frames):
+            fout.write(aud_delimiter)
+            if idx < len(base_aus):
+                for nal in base_aus[idx]:
+                    sc_len = 3 if nal[:3] == b"\x00\x00\x01" else 4
+                    if len(nal) > sc_len and (nal[sc_len] & 0x1F) == 9:
+                        continue
+                    fout.write(nal)
+            if idx < len(dep_aus):
+                for nal in dep_aus[idx]:
+                    sc_len = 3 if nal[:3] == b"\x00\x00\x01" else 4
+                    if len(nal) > sc_len and (nal[sc_len] & 0x1F) == 9:
+                        continue
+                    fout.write(nal)
 
-        total = max(len(base_slices), len(dep_slices))
-        for idx in range(total):
-            if idx < len(base_slices):
-                fout.write(base_slices[idx])
-            if idx < len(dep_slices):
-                fout.write(dep_slices[idx])
-
-    return output_path
+    return output_path, subset_sps_bytes
 
 
 class MuxerEngine:
@@ -476,6 +688,134 @@ class MuxerEngine:
         except Exception as e:
             if temp_chap_file and temp_chap_file.exists():
                 temp_chap_file.unlink()
+            print(f"[StereoForge] MKV muxing failed: {e}")
+            return False
+
+    def mux_3d_mvc_mkv(
+        self,
+        base_video_path: Path,
+        dependent_mvc_path: Path,
+        output_mkv_path: Path,
+        audio_source_path: Optional[Path] = None,
+        subtitle_paths: Optional[List[Path]] = None,
+        title: Optional[str] = None,
+        fps: Optional[str] = None,
+        chapters: Optional[List[Chapter]] = None,
+        chapter_interval_minutes: Optional[int] = None,
+        selected_audio_track: Optional[int] = None,
+        custom_audio_streams: Optional[List[Dict[str, Any]]] = None
+    ) -> bool:
+        """Packs Base View + Dependent MVC into a single-track 3D MVC Matroska container with mvcC headers."""
+        fps_str = str(fps) if fps else "24000/1001"
+        temp_interleaved = output_mkv_path.parent / f"temp_{output_mkv_path.stem}_interleaved.264"
+        subset_sps_bytes: Optional[bytes] = None
+
+        try:
+            _, subset_sps_bytes = interleave_mvc_streams(base_video_path, dependent_mvc_path, temp_interleaved)
+        except Exception as e:
+            print(f"[StereoForge] MVC interleaving failed: {e}")
+            return False
+
+        if not self.is_mkvmerge_available():
+            print("[StereoForge] Error: mkvmerge is required for 3D MVC Matroska multiplexing.")
+            if temp_interleaved.exists():
+                temp_interleaved.unlink()
+            return False
+
+        cmd = [
+            self.mkvmerge_bin,
+            "-o", str(output_mkv_path),
+            "--stereo-mode", "0:13",
+            "--default-duration", f"0:{fps_str}fps",
+            "--track-name", "0:3D MVC Video (Left 2D Base + Right MVC)",
+            "--display-dimensions", "0:1920x1080",
+            str(temp_interleaved)
+        ]
+
+        if title and title.strip():
+            cmd.extend(["--title", title.strip()])
+
+        if audio_source_path and audio_source_path.exists():
+            actual_a_ids = get_mkvmerge_audio_track_ids(self.mkvmerge_bin, audio_source_path)
+            if selected_audio_track is not None:
+                sel_idx = selected_audio_track
+                mkv_tid = str(actual_a_ids[sel_idx]) if (actual_a_ids and sel_idx < len(actual_a_ids)) else str(sel_idx + 1)
+                cmd.extend(["--audio-tracks", mkv_tid, "-D", str(audio_source_path)])
+            elif custom_audio_streams:
+                track_ids = []
+                for idx, s in enumerate(custom_audio_streams):
+                    a_idx = s.get("audio_index", idx)
+                    if actual_a_ids and a_idx < len(actual_a_ids):
+                        track_ids.append(str(actual_a_ids[a_idx]))
+                    else:
+                        track_ids.append(str(a_idx + 1))
+                cmd.extend(["--audio-tracks", ",".join(track_ids)])
+                cmd.extend(["--default-track-flag", f"{track_ids[0]}:yes"])
+                for other_tid in track_ids[1:]:
+                    cmd.extend(["--default-track-flag", f"{other_tid}:no"])
+                order_spec = ["0:0"] + [f"1:{tid}" for tid in track_ids]
+                cmd.extend(["--track-order", ",".join(order_spec)])
+                cmd.extend(["-D", str(audio_source_path)])
+            else:
+                cmd.extend(["-D", str(audio_source_path)])
+
+        if subtitle_paths:
+            for sub in subtitle_paths:
+                if sub.exists():
+                    cmd.append(str(sub))
+
+        temp_chap_file: Optional[Path] = None
+        if not chapters and audio_source_path and audio_source_path.exists():
+            chapters = extract_chapters(audio_source_path)
+
+        if chapters:
+            temp_chap_file = output_mkv_path.parent / "temp_chapters.txt"
+            create_ogm_chapters_file(chapters, temp_chap_file)
+            cmd.extend(["--chapters", str(temp_chap_file)])
+        elif chapter_interval_minutes and chapter_interval_minutes > 0:
+            cmd.extend(["--generate-chapters", f"interval:{chapter_interval_minutes}m"])
+
+        try:
+            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if temp_chap_file and temp_chap_file.exists():
+                temp_chap_file.unlink()
+            if temp_interleaved.exists():
+                temp_interleaved.unlink()
+            if res.returncode not in (0, 1):
+                print(f"[StereoForge] MKV multiplexing failed (exit status {res.returncode}): {res.stderr}")
+                return False
+
+            # Inject mvcC box into CodecPrivate for VLC4MVC / MakeMKV player compatibility
+            if not subset_sps_bytes and dependent_mvc_path.exists():
+                with open(dependent_mvc_path, "rb") as f_dep:
+                    dep_data = f_dep.read(65536)
+                for sc_len, sc_pat in [(4, b"\x00\x00\x00\x01"), (3, b"\x00\x00\x01")]:
+                    idx = 0
+                    while True:
+                        p = dep_data.find(sc_pat, idx)
+                        if p == -1 or p + sc_len >= len(dep_data):
+                            break
+                        if (dep_data[p + sc_len] & 0x1F) == 15:
+                            sps_start = p + sc_len
+                            next_sc = dep_data.find(b"\x00\x00\x01", sps_start)
+                            sps_end = next_sc if next_sc != -1 else len(dep_data)
+                            if next_sc != -1 and dep_data[next_sc - 1] == 0:
+                                sps_end -= 1
+                            subset_sps_bytes = dep_data[sps_start:sps_end]
+                            break
+                        idx = p + sc_len
+                    if subset_sps_bytes:
+                        break
+
+            if subset_sps_bytes:
+                inject_mvcc_into_mkv(output_mkv_path, subset_sps_bytes)
+
+            return True
+        except Exception as e:
+            if temp_chap_file and temp_chap_file.exists():
+                temp_chap_file.unlink()
+            if temp_interleaved.exists():
+                temp_interleaved.unlink()
             print(f"[StereoForge] MKV muxing failed: {e}")
             return False
 
