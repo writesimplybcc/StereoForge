@@ -230,7 +230,7 @@ index ecd92c0..6754084 100644
              int16_t (*lowres_mv)[2] = h->fenc->lowres_mvs[i_list][idx];
              if( lowres_mv[0][0] != 0x7fff )
 diff --git a/encoder/encoder.c b/encoder/encoder.c
-index 20e620a..cfa675c 100644
+index 20e620a..bb55945 100644
 --- a/encoder/encoder.c
 +++ b/encoder/encoder.c
 @@ -176,19 +176,58 @@ static void slice_header_init( x264_t *h, x264_slice_header_t *sh,
@@ -401,13 +401,17 @@ index 20e620a..cfa675c 100644
      if( nal_end( h ) )
          return -1;
  
-@@ -2405,6 +2466,36 @@ static inline void reference_build_list( x264_t *h, int i_poc )
+@@ -2405,6 +2466,40 @@ static inline void reference_build_list( x264_t *h, int i_poc )
          h->mb.ref_blind_dupe = idx;
      }
  
 +    /* StereoForge MVC: inject reconstructed Left Eye into RefPicList0[0] */
 +    if( h->param.b_mvc && h->param.i_view_id > 0 && h->fenc->f_interview_ref )
 +    {
++        /* Weighted prediction is disabled for MVC; ensure ref_blind_dupe is -1
++         * even on anchor P-slices (where fenc->i_type == X264_TYPE_IDR skips the
++         * X264_TYPE_P weighted-pred duplicate block above). */
++        h->mb.ref_blind_dupe = -1;
 +        x264_frame_t *f_iv = h->fenc->f_interview_ref;
 +        f_iv->i_poc = i_poc;
 +        f_iv->i_frame = h->fenc->i_frame;
@@ -438,7 +442,7 @@ index 20e620a..cfa675c 100644
      assert( h->i_ref[0] + h->i_ref[1] <= X264_REF_MAX );
      h->mb.pic.i_fref[0] = h->i_ref[0];
      h->mb.pic.i_fref[1] = h->i_ref[1];
-@@ -2608,9 +2699,18 @@ static inline void reference_hierarchy_reset( x264_t *h )
+@@ -2608,9 +2703,18 @@ static inline void reference_hierarchy_reset( x264_t *h )
  static inline void slice_init( x264_t *h, int i_nal_type, int i_global_qp )
  {
      /* ------------------------ Create slice header  ----------------------- */
@@ -459,7 +463,7 @@ index 20e620a..cfa675c 100644
  
          /* alternate id */
          if( h->param.i_avcintra_class )
-@@ -3372,6 +3472,33 @@ int     x264_encoder_encode( x264_t *h,
+@@ -3372,6 +3476,33 @@ int     x264_encoder_encode( x264_t *h,
          if( x264_frame_copy_picture( h, fenc, pic_in ) < 0 )
              return -1;
  
@@ -493,7 +497,7 @@ index 20e620a..cfa675c 100644
          if( h->param.i_width != 16 * h->mb.i_mb_width ||
              h->param.i_height != 16 * h->mb.i_mb_height )
              x264_frame_expand_border_mod16( h, fenc );
-@@ -3509,23 +3636,38 @@ int     x264_encoder_encode( x264_t *h,
+@@ -3509,23 +3640,38 @@ int     x264_encoder_encode( x264_t *h,
      h->sh.i_mmco_remove_from_end = 0;
      h->b_ref_reorder[0] =
      h->b_ref_reorder[1] = 0;
@@ -538,7 +542,7 @@ index 20e620a..cfa675c 100644
          i_nal_ref_idc = NAL_PRIORITY_HIGH; /* Not completely true but for now it is (as all I/P are kept as ref)*/
          h->sh.i_type = SLICE_TYPE_I;
          reference_hierarchy_reset( h );
-@@ -3534,7 +3676,7 @@ int     x264_encoder_encode( x264_t *h,
+@@ -3534,7 +3680,7 @@ int     x264_encoder_encode( x264_t *h,
      }
      else if( h->fenc->i_type == X264_TYPE_P )
      {
@@ -547,7 +551,7 @@ index 20e620a..cfa675c 100644
          i_nal_ref_idc = NAL_PRIORITY_HIGH; /* Not completely true but for now it is (as all I/P are kept as ref)*/
          h->sh.i_type = SLICE_TYPE_P;
          reference_hierarchy_reset( h );
-@@ -3542,14 +3684,14 @@ int     x264_encoder_encode( x264_t *h,
+@@ -3542,14 +3688,14 @@ int     x264_encoder_encode( x264_t *h,
      }
      else if( h->fenc->i_type == X264_TYPE_BREF )
      {
@@ -564,7 +568,7 @@ index 20e620a..cfa675c 100644
          i_nal_ref_idc = NAL_PRIORITY_DISPOSABLE;
          h->sh.i_type = SLICE_TYPE_B;
      }
-@@ -3665,8 +3807,16 @@ int     x264_encoder_encode( x264_t *h,
+@@ -3665,8 +3811,16 @@ int     x264_encoder_encode( x264_t *h,
          if( h->param.b_repeat_headers )
          {
              /* generate sequence parameters */
