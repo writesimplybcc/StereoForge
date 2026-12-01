@@ -15,7 +15,8 @@ from stereoforge.core.mvc_syntax import (
     NAL_SLICE_EXT,
     NAL_SUBSET_SPS,
     MVCViewInfo,
-    MVCBitstreamHeader
+    MVCBitstreamHeader,
+    MVCSubsetSPS,
 )
 from stereoforge.pipeline.ingest import MediaProfile, IngestionEngine, StereoFormat
 from stereoforge.pipeline.pass1_base import detect_best_h264_encoder, get_h264_encoder_options
@@ -40,34 +41,25 @@ class DependentViewEncoder:
         swap_eyes: bool = False,
         right_file: Optional[Path] = None,
         progress_cb: Optional[Callable[[int, int], None]] = None,
-        use_native_mvc: bool = False
+        use_native_mvc: bool = False,
+        encoder_override: Optional[str] = None
     ) -> bool:
-        """Encodes the Dependent View (Right Eye) slaved to the manifest."""
-        if use_native_mvc and output_dependent_mvc:
-            print("[StereoForge] Running Native C stereoforge-core (True MVC Inter-View Reference Injection)...")
-            ok = self._encode_native_mvc(
-                profile=profile,
-                base_bitstream_path=base_bitstream_path,
-                manifest=manifest,
-                output_dependent_mvc=output_dependent_mvc,
-                bitrate_kbps=bitrate_kbps,
-                strict_bluray=strict_bluray,
-                swap_eyes=swap_eyes,
-                right_file=right_file,
-                progress_cb=progress_cb
-            )
-            if ok:
-                return True
-            print("[StereoForge] Falling back to GPU turbo encoding...")
+        """Encodes the Dependent View (Right Eye) with exact GOP/POC/SPS parity to Pass 1.
 
+        Uses the exact same H.264 encoder and deterministic locked-GOP parameters as Pass 1
+        so Base View (Left) and Dependent View (Right) share bit-exact GOP structure,
+        B-frame reordering, POCs, Profile/Level, and PPS, then packages into Annex H MVC
+        (Subset SPS NAL 15 derived directly from the encoder's SPS + NAL 20 slices).
+        """
+        chosen_encoder = encoder_override if (encoder_override and encoder_override != "auto") else self.encoder
         input_media = right_file if (right_file and right_file.exists()) else profile.path
         _, right_filter = IngestionEngine.get_filter_chains(profile, swap_eyes=swap_eyes)
 
-        print(f"[StereoForge] Pass 2 Dependent View encoding with {self.encoder} (Target: {bitrate_kbps} kbps)...")
+        print(f"[StereoForge] Pass 2 Dependent View encoding with {chosen_encoder} (Target: {bitrate_kbps} kbps)...")
         print(f"             Input: {input_media.name}")
         print(f"             Synchronizing across {len(manifest.frames)} frames from manifest...")
 
-        # Pass 2 Video Encoding with exact GOP locking
+        # Pass 2 Video Encoding with exact GOP/B-frame/SPS locking matching Pass 1
         cmd = [
             self.ffmpeg_bin,
             "-y",
@@ -80,7 +72,7 @@ class DependentViewEncoder:
             "-vf", right_filter,
             "-pix_fmt", "yuv420p",
         ])
-        cmd.extend(get_h264_encoder_options(self.encoder, bitrate_kbps, strict_bluray=strict_bluray, fps=profile.fps))
+        cmd.extend(get_h264_encoder_options(chosen_encoder, bitrate_kbps, strict_bluray=strict_bluray, fps=profile.fps))
         cmd.extend([
             "-an",
             "-f", "h264",
@@ -94,8 +86,8 @@ class DependentViewEncoder:
             return False
 
         if output_dependent_mvc:
-            # Convert raw H.264 slices to Annex H MVC NAL Unit Type 20 slices for tsMuxeR / Blu-ray
-            print("[StereoForge] Packaging Annex H MVC Subset SPS and NAL Unit Type 20 slices for 3D Blu-ray...")
+            # Convert raw H.264 SPS (NAL 7) -> Subset SPS (NAL 15) and slice NAL units (1/5) -> NAL 20
+            print("[StereoForge] Packaging Annex H MVC Subset SPS (NAL 15) and NAL Unit Type 20 slices...")
             return self._wrap_mvc_stream(output_dependent_264, output_dependent_mvc, manifest)
 
         return True
@@ -201,15 +193,19 @@ class DependentViewEncoder:
         manifest: Optional[FrameManifest] = None,
         chunk_size: int = 1024 * 1024
     ) -> bool:
-        """Wraps standard slice NAL units (Type 1 and 5) into MVC Type 20 extension slices.
-        
-        Uses chunked streaming buffers (1MB default) to process multi-gigabyte bitstreams
-        without loading the entire file into memory.
+        """Wraps standard H.264 NAL units into an Annex H MVC elementary stream.
+
+        - Converts High-profile SPS (NAL 7) into a bit-matched Subset SPS (NAL 15)
+          with Stereo High Profile (128), exact level_idc, and seq_parameter_set_mvc_extension().
+        - Wraps slice NAL units (Type 1 and 5) into MVC Type 20 extension slices
+          with matching nal_ref_idc, non_idr_flag, anchor_pic_flag, and view_id=1.
+        - Uses chunked streaming buffers (1MB default) to process multi-gigabyte bitstreams
+          without loading the entire file into memory.
         """
         view_info = MVCViewInfo(
             view_id=1,  # Right Eye
             is_base_view=False,
-            inter_view_flag=True,
+            inter_view_flag=False,
             anchor_pic_flag=False,
             priority_id=0,
             temporal_id=0
@@ -217,9 +213,28 @@ class DependentViewEncoder:
 
         mvc_ext_header = MVCBitstreamHeader.pack_nal_header_extension(view_info, non_idr_flag=True)
         mvc_ext_anchor = MVCBitstreamHeader.pack_nal_header_extension(
-            MVCViewInfo(view_id=1, is_base_view=False, inter_view_flag=True, anchor_pic_flag=True),
+            MVCViewInfo(view_id=1, is_base_view=False, inter_view_flag=False, anchor_pic_flag=True),
             non_idr_flag=False
         )
+
+        def write_nal(fout, nal_with_sc: bytes, sc_len: int) -> None:
+            if len(nal_with_sc) <= sc_len:
+                fout.write(nal_with_sc)
+                return
+            nal_byte = nal_with_sc[sc_len]
+            nal_ref = (nal_byte >> 5) & 0x03
+            nal_type = nal_byte & 0x1F
+            if nal_type in (1, 5):
+                fout.write(nal_with_sc[:sc_len])
+                fout.write(bytes([(nal_ref << 5) | NAL_SLICE_EXT]))
+                fout.write(mvc_ext_anchor if nal_type == 5 else mvc_ext_header)
+                fout.write(nal_with_sc[sc_len + 1:])
+            elif nal_type == 7 and len(nal_with_sc) >= sc_len + 5 and nal_with_sc[sc_len + 1] in (100, 110, 122, 244):
+                # Derive bit-exact Stereo High (128) Subset SPS (NAL 15) from encoder's High SPS
+                subset_sps = MVCSubsetSPS.from_base_sps(nal_with_sc[sc_len:], inter_view_refs=False, include_start_code=True)
+                fout.write(subset_sps)
+            else:
+                fout.write(nal_with_sc)
 
         try:
             with open(input_264, "rb") as fin, open(output_mvc, "wb") as fout:
@@ -251,20 +266,7 @@ class DependentViewEncoder:
                         for k in range(len(sc_list) - 1):
                             sc_pos, sc_len = sc_list[k]
                             next_sc_pos = sc_list[k + 1][0]
-                            nal_hdr_idx = sc_pos + sc_len
-                            if nal_hdr_idx < next_sc_pos:
-                                nal_byte = buf[nal_hdr_idx]
-                                nal_ref = (nal_byte >> 5) & 0x03
-                                nal_type = nal_byte & 0x1F
-                                if nal_type in (1, 5):
-                                    fout.write(buf[sc_pos:nal_hdr_idx])
-                                    fout.write(bytes([(nal_ref << 5) | NAL_SLICE_EXT]))
-                                    fout.write(mvc_ext_anchor if nal_type == 5 else mvc_ext_header)
-                                    fout.write(buf[nal_hdr_idx + 1:next_sc_pos])
-                                else:
-                                    fout.write(buf[sc_pos:next_sc_pos])
-                            else:
-                                fout.write(buf[sc_pos:next_sc_pos])
+                            write_nal(fout, bytes(buf[sc_pos:next_sc_pos]), sc_len)
 
                         buf = buf[sc_list[-1][0]:]
 
@@ -283,23 +285,12 @@ class DependentViewEncoder:
                         i = idx + 3
 
                     if sc_list:
+                        if sc_list[0][0] > 0:
+                            fout.write(buf[:sc_list[0][0]])
                         for k in range(len(sc_list)):
                             sc_pos, sc_len = sc_list[k]
                             next_sc_pos = sc_list[k + 1][0] if k + 1 < len(sc_list) else len(buf)
-                            nal_hdr_idx = sc_pos + sc_len
-                            if nal_hdr_idx < next_sc_pos:
-                                nal_byte = buf[nal_hdr_idx]
-                                nal_ref = (nal_byte >> 5) & 0x03
-                                nal_type = nal_byte & 0x1F
-                                if nal_type in (1, 5):
-                                    fout.write(buf[sc_pos:nal_hdr_idx])
-                                    fout.write(bytes([(nal_ref << 5) | NAL_SLICE_EXT]))
-                                    fout.write(mvc_ext_anchor if nal_type == 5 else mvc_ext_header)
-                                    fout.write(buf[nal_hdr_idx + 1:next_sc_pos])
-                                else:
-                                    fout.write(buf[sc_pos:next_sc_pos])
-                            else:
-                                fout.write(buf[sc_pos:next_sc_pos])
+                            write_nal(fout, bytes(buf[sc_pos:next_sc_pos]), sc_len)
                     else:
                         fout.write(buf)
 

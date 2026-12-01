@@ -42,7 +42,8 @@ STEREOFORGE_API int stereoforge_mvc_get_subset_sps(
     size_t max_len
 ) {
     if (!ctx || !out_buf) return -1;
-    int level = ctx->cfg.strict_bluray ? 41 : 41;
+    double fps = (ctx->cfg.fps_den > 0) ? ((double)ctx->cfg.fps_num / (double)ctx->cfg.fps_den) : 24.0;
+    int level = (fps <= 30.5) ? 41 : ((fps <= 60.5) ? 42 : 51);
     return annex_h_write_subset_sps(
         out_buf,
         max_len,

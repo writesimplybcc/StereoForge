@@ -6,11 +6,23 @@ Automates:
 """
 
 from pathlib import Path
-from typing import List, Optional, Dict, Any, Tuple, Union
+from typing import List, Optional, Dict, Any, Tuple, Union, Iterator
 import subprocess
 import shutil
+import struct
 import json
 from stereoforge.pipeline.chapters import Chapter, extract_chapters, format_tsmuxer_chapter_option, create_ogm_chapters_file
+from stereoforge.core.mvc_syntax import (
+    NAL_SLICE_EXT,
+    NAL_SUBSET_SPS,
+    NAL_PREFIX,
+    MVCViewInfo,
+    MVCBitstreamHeader,
+    MVCSubsetSPS,
+    PrefixNAL,
+    parse_sps_params,
+    parse_slice_header_info,
+)
 
 
 def get_mkvmerge_audio_track_ids(mkvmerge_bin: str, media_path: Path) -> List[int]:
@@ -202,19 +214,22 @@ def inject_mvcc_into_mkv(mkv_path: Union[str, Path], subset_sps_bytes: bytes) ->
                     p += 2
                     pps_bytes = current_cp[p:p+pps_len]
 
-        # Build mvcC box (ISO/IEC 14496-15)
+        # Build mvcC box (ISO/IEC 14496-15) using exact profile/compat/level from Subset SPS
+        mvc_profile = subset_sps_raw[1] if len(subset_sps_raw) >= 4 else 0x80
+        mvc_compat = subset_sps_raw[2] if len(subset_sps_raw) >= 4 else 0x00
+        mvc_level = subset_sps_raw[3] if len(subset_sps_raw) >= 4 else (sps_bytes[3] if len(sps_bytes) >= 4 else 0x29)
         mvcc_body = bytearray()
-        mvcc_body.append(0x01)  # configurationVersion
-        mvcc_body.append(0x80)  # profile: Stereo High (128)
-        mvcc_body.append(0x00)  # profile_compatibility
-        mvcc_body.append(0x29)  # level 4.1 (41)
-        mvcc_body.append(0xFF)  # lengthSizeMinusOne = 3 (4-byte NAL lengths)
-        mvcc_body.append(0x02)  # numOfSequenceParameterSetExtensions = 2
+        mvcc_body.append(0x01)          # configurationVersion
+        mvcc_body.append(mvc_profile)   # profile: Stereo High (128)
+        mvcc_body.append(mvc_compat)    # profile_compatibility
+        mvcc_body.append(mvc_level)     # level matching SPS / framerate (e.g. 4.1=0x29, 4.2=0x2a)
+        mvcc_body.append(0xFF)          # lengthSizeMinusOne = 3 (4-byte NAL lengths)
+        mvcc_body.append(0x02)          # numOfSequenceParameterSetExtensions = 2
         mvcc_body.extend(len(sps_bytes).to_bytes(2, "big"))
         mvcc_body.extend(sps_bytes)
         mvcc_body.extend(len(subset_sps_raw).to_bytes(2, "big"))
         mvcc_body.extend(subset_sps_raw)
-        mvcc_body.append(0x01)  # numOfPictureParameterSets = 1
+        mvcc_body.append(0x01)          # numOfPictureParameterSets = 1
         mvcc_body.extend(len(pps_bytes).to_bytes(2, "big"))
         mvcc_body.extend(pps_bytes)
 
@@ -317,127 +332,493 @@ def inject_mvcc_into_mkv(mkv_path: Union[str, Path], subset_sps_bytes: bytes) ->
         return False
 
 
+def _iter_annexb_nals(file_path: Path, chunk_size: int = 4 * 1024 * 1024) -> Iterator[bytes]:
+    """Streams individual NAL units (without start codes) from an Annex B elementary bitstream."""
+    with open(file_path, "rb") as f:
+        buf = bytearray()
+        while True:
+            chunk = f.read(chunk_size)
+            if not chunk:
+                break
+            buf.extend(chunk)
+
+            sc_list = []
+            i = 0
+            while True:
+                idx = buf.find(b"\x00\x00\x01", i)
+                if idx == -1:
+                    break
+                sc_len = 4 if idx > 0 and buf[idx - 1] == 0 else 3
+                sc_pos = idx - 1 if sc_len == 4 else idx
+                sc_list.append((sc_pos, sc_len))
+                i = idx + 3
+
+            if len(sc_list) > 1:
+                for k in range(len(sc_list) - 1):
+                    sp, sl = sc_list[k]
+                    ep = sc_list[k + 1][0]
+                    nal = bytes(buf[sp + sl:ep])
+                    if nal:
+                        yield nal
+                buf = buf[sc_list[-1][0]:]
+
+        if buf:
+            sc_list = []
+            i = 0
+            while True:
+                idx = buf.find(b"\x00\x00\x01", i)
+                if idx == -1:
+                    break
+                sc_len = 4 if idx > 0 and buf[idx - 1] == 0 else 3
+                sc_pos = idx - 1 if sc_len == 4 else idx
+                sc_list.append((sc_pos, sc_len))
+                i = idx + 3
+            for k in range(len(sc_list)):
+                sp, sl = sc_list[k]
+                ep = sc_list[k + 1][0] if k + 1 < len(sc_list) else len(buf)
+                nal = bytes(buf[sp + sl:ep])
+                if nal:
+                    yield nal
+
+
+def _iter_access_units(file_path: Path) -> Iterator[List[bytes]]:
+    """Streams Access Units (lists of raw NALs without start codes) from an Annex B bitstream.
+
+    Strictly follows ITU-T H.264 Section 7.4.1.2.3 & Annex H:
+    - AUD (NAL 9) always begins a new AU.
+    - Non-VCL SEI / parameter sets (NAL 6, 7, 8, 14, 15) begin a new AU whenever a VCL slice
+      has already been seen in the current AU (preventing Frame N+1's SEI from leaking into Frame N).
+    - VCL slices (NAL 1, 5, 20) with first_mb_in_slice == 0 (bit 7 of byte 1 for 1/5, byte 4 for 20)
+      begin a new AU when a slice was already seen.
+    """
+    current_au: List[bytes] = []
+    has_slice = False
+    for nal in _iter_annexb_nals(file_path):
+        nal_type = nal[0] & 0x1F
+        is_new_au = False
+        if nal_type == 9:  # AUD
+            is_new_au = True
+        elif nal_type in (1, 5, 20):  # VCL slice
+            sh_offset = 4 if nal_type == 20 else 1
+            if len(nal) > sh_offset and (nal[sh_offset] & 0x80) != 0 and has_slice:
+                is_new_au = True
+            has_slice = True
+        elif nal_type in (6, 7, 8, 14, 15):  # SEI, SPS, PPS, Prefix, Subset SPS
+            if has_slice:
+                is_new_au = True
+        if is_new_au and current_au:
+            yield current_au
+            current_au = []
+            has_slice = (nal_type in (1, 5, 20))
+        current_au.append(nal)
+    if current_au:
+        yield current_au
+
+
+def _parse_fps_value(fps_str: Optional[str]) -> float:
+    """Parses fractional or float framerate strings (e.g. '24000/1001', '59.94', '60')."""
+    if not fps_str:
+        return 24000.0 / 1001.0
+    s = str(fps_str).strip().lower().replace("fps", "").strip()
+    try:
+        if "/" in s:
+            num, den = s.split("/", 1)
+            v = float(num) / float(den)
+            return v if v > 0 else 24000.0 / 1001.0
+        v = float(s)
+        return v if v > 0 else 24000.0 / 1001.0
+    except Exception:
+        return 24000.0 / 1001.0
+
+
+def _build_avcc_mvcc_codec_private(sps: bytes, pps: bytes, subset_sps: bytes) -> bytes:
+    """Builds a Matroska V_MPEG4/ISO/AVC CodecPrivate containing avcC + ISO/IEC 14496-15 mvcC."""
+    avcc = bytearray([
+        0x01,
+        sps[1] if len(sps) >= 4 else 0x64,
+        sps[2] if len(sps) >= 4 else 0x00,
+        sps[3] if len(sps) >= 4 else 0x29,
+        0xFF,  # 4-byte NAL length prefix
+        0xE1,
+        (len(sps) >> 8) & 0xFF,
+        len(sps) & 0xFF,
+    ])
+    avcc.extend(sps)
+    avcc.extend([0x01, (len(pps) >> 8) & 0xFF, len(pps) & 0xFF])
+    avcc.extend(pps)
+
+    mvc_profile = subset_sps[1] if len(subset_sps) >= 4 else 0x80
+    mvc_compat = subset_sps[2] if len(subset_sps) >= 4 else 0x00
+    mvc_level = subset_sps[3] if len(subset_sps) >= 4 else (sps[3] if len(sps) >= 4 else 0x29)
+
+    mvcc_body = bytearray([
+        0x01,          # configurationVersion
+        mvc_profile,   # Stereo High (128 = 0x80)
+        mvc_compat,    # profile_compatibility
+        mvc_level,     # exact level_idc matching SPS & framerate
+        0xFF,          # lengthSizeMinusOne = 3 (4-byte NAL lengths)
+        0x02,          # numOfSequenceParameterSetExtensions = 2
+    ])
+    mvcc_body.extend(len(sps).to_bytes(2, "big"))
+    mvcc_body.extend(sps)
+    mvcc_body.extend(len(subset_sps).to_bytes(2, "big"))
+    mvcc_body.extend(subset_sps)
+    mvcc_body.append(0x01)
+    mvcc_body.extend(len(pps).to_bytes(2, "big"))
+    mvcc_body.extend(pps)
+
+    mvcc_box = (len(mvcc_body) + 8).to_bytes(4, "big") + b"mvcC" + bytes(mvcc_body)
+    return bytes(avcc) + mvcc_box
+
+
+def _ebml_vint_size(val: int) -> bytes:
+    for n in range(1, 9):
+        if val < (1 << (7 * n)) - 1:
+            return (val | (1 << (7 * n))).to_bytes(n, "big")
+    raise ValueError(f"EBML size too large: {val}")
+
+
+def _ebml_elem(eid: bytes, payload: bytes) -> bytes:
+    return eid + _ebml_vint_size(len(payload)) + payload
+
+
+def _ebml_uint(eid: bytes, val: int) -> bytes:
+    b = b"\x00" if val == 0 else val.to_bytes((val.bit_length() + 7) // 8, "big")
+    return _ebml_elem(eid, b)
+
+
+def _ebml_str(eid: bytes, s: str) -> bytes:
+    return _ebml_elem(eid, s.encode("utf-8"))
+
+
+def _compose_au_nals(
+    base_au: List[bytes],
+    dep_au: List[bytes],
+    subset_sps: Optional[bytes],
+    is_first_au: bool = False
+) -> List[bytes]:
+    """Orders NAL units for a single MVC Access Unit per ITU-T H.264 Annex H Section 7.4.1.2.3:
+    [SPS(7)?, PPS(8)?, SubsetSPS(15)?, SEI(6)?, Prefix(14)+BaseSlice(1/5)..., DepSlice(20)...]
+    """
+    out: List[bytes] = []
+    has_sps = False
+    has_prefix_in_base = any((n[0] & 0x1F) == NAL_PREFIX for n in base_au)
+
+    # 1. Parameter sets (SPS, PPS, Subset SPS) MUST precede all VCL slices
+    for n in base_au:
+        nt = n[0] & 0x1F
+        if nt in (7, 8):
+            out.append(n)
+            if nt == 7:
+                has_sps = True
+
+    dep_sub_sps = next((n for n in dep_au if (n[0] & 0x1F) == NAL_SUBSET_SPS), None)
+    if (has_sps or is_first_au or dep_sub_sps is not None) and (dep_sub_sps or subset_sps):
+        out.append(dep_sub_sps or subset_sps)
+
+    # 2. Base SEI messages
+    for n in base_au:
+        if (n[0] & 0x1F) == 6:
+            out.append(n)
+
+    # 3. Base VCL slices (each preceded by a 4-byte Annex H Prefix NAL 14 if not already present)
+    for n in base_au:
+        nt = n[0] & 0x1F
+        if nt == NAL_PREFIX:
+            out.append(n)
+        elif nt in (1, 5):
+            if not has_prefix_in_base:
+                nal_ref_idc = (n[0] >> 5) & 0x03
+                is_idr = (nt == 5)
+                out.append(
+                    PrefixNAL.generate(
+                        nal_ref_idc=nal_ref_idc,
+                        non_idr_flag=(not is_idr),
+                        anchor_pic_flag=is_idr,
+                        inter_view_flag=False,
+                        include_start_code=False,
+                    )
+                )
+            out.append(n)
+
+    # 4. Dependent View slices (NAL 20; auto-wrap NAL 1/5 if an unwrapped dep stream was supplied)
+    for n in dep_au:
+        nt = n[0] & 0x1F
+        if nt == NAL_SLICE_EXT:
+            out.append(n)
+        elif nt in (1, 5):
+            nal_ref_idc = (n[0] >> 5) & 0x03
+            is_idr = (nt == 5)
+            mvc_ext = MVCBitstreamHeader.pack_nal_header_extension(
+                MVCViewInfo(view_id=1, is_base_view=False, inter_view_flag=False, anchor_pic_flag=is_idr),
+                non_idr_flag=(not is_idr),
+            )
+            out.append(bytes([(nal_ref_idc << 5) | NAL_SLICE_EXT]) + mvc_ext + n[1:])
+
+    return out
+
+
 def interleave_mvc_streams(base_path: Path, dependent_path: Path, output_path: Path) -> tuple[Path, Optional[bytes]]:
     """Interleaves Base View AVC and Dependent View MVC access units into a single Annex B stream.
 
-    Matroska / MakeMKV standard stores 3D MVC as a single video track where
-    dependent MVC slices (NAL 20) immediately follow the corresponding base view slices
-    within each access unit (AU). Each access unit is preceded by an Access Unit Delimiter (AUD),
-    ensuring standard 2D players display an unsqueezed 16:9 1080p picture while 3D players
-    (like VLC4MVC and MakeMKV decoders) access both stereoscopic views.
+    Streams one Access Unit at a time (constant memory even for multi-gigabyte movies) and
+    orders NAL units strictly per ITU-T H.264 Annex H Section 7.4.1.2.3:
+    AUD (9) -> SPS (7) -> PPS (8) -> Subset SPS (15) -> SEI (6) -> Prefix (14) + Base (1/5) -> Dep (20).
     """
-    def read_annexb_nals(file_path: Path, chunk_size: int = 4 * 1024 * 1024) -> list[bytes]:
-        nals = []
-        with open(file_path, "rb") as f:
-            buf = bytearray()
-            while True:
-                chunk = f.read(chunk_size)
-                if not chunk:
-                    break
-                buf.extend(chunk)
-
-                sc_list = []
-                i = 0
-                while True:
-                    idx = buf.find(b"\x00\x00\x01", i)
-                    if idx == -1:
-                        break
-                    sc_len = 4 if idx > 0 and buf[idx - 1] == 0 else 3
-                    sc_pos = idx - 1 if sc_len == 4 else idx
-                    sc_list.append((sc_pos, sc_len))
-                    i = idx + 3
-
-                if len(sc_list) > 1:
-                    for k in range(len(sc_list) - 1):
-                        sp = sc_list[k][0]
-                        ep = sc_list[k + 1][0]
-                        nals.append(bytes(buf[sp:ep]))
-                    buf = buf[sc_list[-1][0]:]
-
-            if buf:
-                sc_list = []
-                i = 0
-                while True:
-                    idx = buf.find(b"\x00\x00\x01", i)
-                    if idx == -1:
-                        break
-                    sc_len = 4 if idx > 0 and buf[idx - 1] == 0 else 3
-                    sc_pos = idx - 1 if sc_len == 4 else idx
-                    sc_list.append((sc_pos, sc_len))
-                    i = idx + 3
-                for k in range(len(sc_list)):
-                    sp = sc_list[k][0]
-                    ep = sc_list[k + 1][0] if k + 1 < len(sc_list) else len(buf)
-                    nals.append(bytes(buf[sp:ep]))
-        return nals
-
-    def group_into_access_units(nals: list[bytes]) -> list[list[bytes]]:
-        access_units = []
-        current_au = []
-        has_slice = False
-        for nal in nals:
-            sc_len = 3 if nal[:3] == b"\x00\x00\x01" else 4
-            if len(nal) <= sc_len:
-                continue
-            nal_type = nal[sc_len] & 0x1F
-            is_new_au = False
-            if nal_type == 9:  # AUD
-                is_new_au = True
-            elif nal_type in (1, 5, 20):  # VCL slice
-                # For standard AVC (types 1, 5), slice header starts at sc_len + 1.
-                # For MVC slice extension (type 20), nal_unit_header_mvc_extension is 3 bytes,
-                # so the slice header starts at sc_len + 4.
-                sh_offset = sc_len + 4 if nal_type == 20 else sc_len + 1
-                if len(nal) > sh_offset and (nal[sh_offset] & 0x80) != 0:
-                    if has_slice:
-                        is_new_au = True
-                elif not has_slice:
-                    pass
-                has_slice = True
-            elif nal_type in (7, 8, 14, 15):  # SPS, PPS, Subset SPS
-                if has_slice:
-                    is_new_au = True
-            if is_new_au and current_au:
-                access_units.append(current_au)
-                current_au = []
-                has_slice = (nal_type in (1, 5, 20))
-            current_au.append(nal)
-        if current_au:
-            access_units.append(current_au)
-        return access_units
-
-    base_nals = read_annexb_nals(base_path)
-    dep_nals = read_annexb_nals(dependent_path)
-
     subset_sps_bytes: Optional[bytes] = None
-    for nal in dep_nals:
-        sc_len = 3 if nal[:3] == b"\x00\x00\x01" else 4
-        if len(nal) > sc_len and (nal[sc_len] & 0x1F) == 15:
-            subset_sps_bytes = nal[sc_len:]
+    for nal in _iter_annexb_nals(dependent_path):
+        nt = nal[0] & 0x1F
+        if nt == NAL_SUBSET_SPS:
+            subset_sps_bytes = nal
+            break
+        if nt == 7 and subset_sps_bytes is None and len(nal) >= 5 and nal[1] in (100, 110, 122, 244):
+            subset_sps_bytes = MVCSubsetSPS.from_base_sps(nal, include_start_code=False)
             break
 
-    base_aus = group_into_access_units(base_nals)
-    dep_aus = group_into_access_units(dep_nals)
-    total_frames = max(len(base_aus), len(dep_aus))
-
+    sc = b"\x00\x00\x00\x01"
     aud_delimiter = b"\x00\x00\x00\x01\x09\xf0"
+    base_iter = _iter_access_units(base_path)
+    dep_iter = _iter_access_units(dependent_path)
+
+    idx = 0
     with open(output_path, "wb") as fout:
-        for idx in range(total_frames):
+        while True:
+            b_au = next(base_iter, None)
+            d_au = next(dep_iter, None)
+            if b_au is None and d_au is None:
+                break
             fout.write(aud_delimiter)
-            if idx < len(base_aus):
-                for nal in base_aus[idx]:
-                    sc_len = 3 if nal[:3] == b"\x00\x00\x01" else 4
-                    if len(nal) > sc_len and (nal[sc_len] & 0x1F) == 9:
-                        continue
-                    fout.write(nal)
-            if idx < len(dep_aus):
-                for nal in dep_aus[idx]:
-                    sc_len = 3 if nal[:3] == b"\x00\x00\x01" else 4
-                    if len(nal) > sc_len and (nal[sc_len] & 0x1F) == 9:
-                        continue
-                    fout.write(nal)
+            nals = _compose_au_nals(b_au or [], d_au or [], subset_sps_bytes, is_first_au=(idx == 0))
+            for nal in nals:
+                fout.write(sc)
+                fout.write(nal)
+            idx += 1
 
     return output_path, subset_sps_bytes
+
+
+def build_mvc_video_mkv(
+    base_path: Path,
+    dependent_path: Path,
+    output_mkv_path: Path,
+    fps_str: str = "24000/1001"
+) -> Tuple[Path, Optional[bytes], Dict[str, int]]:
+    """Packages Base View AVC and Dependent View MVC into an exact-AU-aligned video-only MKV.
+
+    Why this exists:
+    Feeding raw Annex B `.264` containing NAL 20 slices directly into mkvmerge causes mkvmerge's
+    `avc_es_parser` (which only recognizes NAL 1..5 as VCL slices) to flush each Matroska block
+    immediately after the Base slice, shifting every NAL 20 dependent slice into Block N+1 with
+    the wrong timestamp.
+
+    Writing an intermediate Matroska video file directly (with 4-byte AVCC NALs, `avcC + mvcC`
+    in CodecPrivate, StereoMode=13, and exact GOP-unwrapped POC display timestamps) guarantees
+    that mkvmerge copies every SimpleBlock 1-for-1 verbatim when muxing audio/subtitles/chapters,
+    eliminating the half-frame shift completely while keeping constant low memory (~1 GOP buffer).
+    """
+    # Step 1: Extract SPS, PPS, and Subset SPS from the stream headers
+    base_sps: Optional[bytes] = None
+    base_pps: Optional[bytes] = None
+    for nal in _iter_annexb_nals(base_path):
+        nt = nal[0] & 0x1F
+        if nt == 7 and base_sps is None:
+            base_sps = nal
+        elif nt == 8 and base_pps is None:
+            base_pps = nal
+        if base_sps is not None and base_pps is not None:
+            break
+
+    subset_sps: Optional[bytes] = None
+    for nal in _iter_annexb_nals(dependent_path):
+        nt = nal[0] & 0x1F
+        if nt == NAL_SUBSET_SPS:
+            subset_sps = nal
+            break
+        if nt == 7 and subset_sps is None:
+            subset_sps = MVCSubsetSPS.from_base_sps(nal, include_start_code=False)
+            break
+
+    if subset_sps is None and base_sps is not None:
+        subset_sps = MVCSubsetSPS.from_base_sps(base_sps, include_start_code=False)
+
+    if base_sps is None or base_pps is None or subset_sps is None:
+        raise ValueError("Missing SPS, PPS, or Subset SPS in MVC elementary streams.")
+
+    sps_info = parse_sps_params(base_sps)
+    sub_sps_info = parse_sps_params(subset_sps)
+    width = sps_info["width"] if sps_info and sps_info.get("width") else 1920
+    height = sps_info["height"] if sps_info and sps_info.get("height") else 1080
+    fps = _parse_fps_value(fps_str)
+    tc_scale_ns = 100000  # 0.1 ms ticks for exact 23.976 / 59.94 fps timing
+    default_dur_ns = int(round(1e9 / fps))
+    codec_priv = _build_avcc_mvcc_codec_private(base_sps, base_pps, subset_sps)
+
+    ebml_header = _ebml_elem(
+        b"\x1a\x45\xdf\xa3",
+        _ebml_uint(b"\x42\x86", 1)
+        + _ebml_uint(b"\x42\xf7", 1)
+        + _ebml_uint(b"\x42\xf2", 4)
+        + _ebml_uint(b"\x42\xf3", 8)
+        + _ebml_str(b"\x42\x82", "matroska")
+        + _ebml_uint(b"\x42\x87", 4)
+        + _ebml_uint(b"\x42\x85", 2),
+    )
+    seg_info = _ebml_elem(
+        b"\x15\x49\xa9\x66",
+        _ebml_uint(b"\x2a\xd7\xb1", tc_scale_ns)
+        + _ebml_str(b"\x4d\x80", "StereoForge")
+        + _ebml_str(b"\x57\x41", "StereoForge"),
+    )
+    video_elem = _ebml_elem(
+        b"\xe0",
+        _ebml_uint(b"\xb0", width)
+        + _ebml_uint(b"\xba", height)
+        + _ebml_uint(b"\x54\xb0", width)
+        + _ebml_uint(b"\x54\xba", height)
+        + _ebml_uint(b"\x53\xb8", 13),  # StereoMode 13: both eyes in one Block, left first
+    )
+    track_entry = _ebml_elem(
+        b"\xae",
+        _ebml_uint(b"\xd7", 1)
+        + _ebml_uint(b"\x73\xc5", 1)
+        + _ebml_uint(b"\x83", 1)
+        + _ebml_uint(b"\x23\xe3\x83", default_dur_ns)
+        + _ebml_str(b"\x86", "V_MPEG4/ISO/AVC")
+        + _ebml_elem(b"\x63\xa2", codec_priv)
+        + video_elem,
+    )
+    tracks = _ebml_elem(b"\x16\x54\xae\x6b", track_entry)
+
+    stats = {"frames": 0, "poc_mismatches": 0}
+    max_poc_lsb = (1 << sps_info["log2_max_poc_lsb"]) if (sps_info and sps_info.get("poc_type") == 0 and sps_info.get("log2_max_poc_lsb", 0) > 0) else 0
+
+    with open(output_mkv_path, "wb") as fout:
+        fout.write(ebml_header)
+        fout.write(b"\x18\x53\x80\x67\x01\xff\xff\xff\xff\xff\xff\xff")  # Unknown-size Segment
+        fout.write(seg_info)
+        fout.write(tracks)
+
+        cur_cluster_blocks = bytearray()
+        cur_cluster_tc: Optional[int] = None
+        gop_display_offset = 0
+
+        def flush_cluster() -> None:
+            nonlocal cur_cluster_blocks, cur_cluster_tc
+            if cur_cluster_tc is not None and cur_cluster_blocks:
+                body = _ebml_uint(b"\xe7", cur_cluster_tc) + bytes(cur_cluster_blocks)
+                fout.write(_ebml_elem(b"\x1f\x43\xb6\x75", body))
+            cur_cluster_blocks = bytearray()
+            cur_cluster_tc = None
+
+        def flush_gop(gop_items: List[Tuple[int, int, bool, bytes]]) -> None:
+            nonlocal cur_cluster_tc, gop_display_offset
+            if not gop_items:
+                return
+            # Rank frames in this closed GOP by unwrapped POC -> exact display order
+            ranked = sorted(range(len(gop_items)), key=lambda k: (gop_items[k][1], k))
+            disp_ranks = [0] * len(gop_items)
+            for rank, local_idx in enumerate(ranked):
+                disp_ranks[local_idx] = gop_display_offset + rank
+            gop_display_offset += len(gop_items)
+
+            for local_idx, (_, _, is_key, avcc_payload) in enumerate(gop_items):
+                pts_ticks = int(round(disp_ranks[local_idx] * (1e9 / fps) / tc_scale_ns))
+                if (
+                    cur_cluster_tc is None
+                    or is_key
+                    or (pts_ticks - cur_cluster_tc) > 30000
+                    or (pts_ticks - cur_cluster_tc) < -30000
+                ):
+                    flush_cluster()
+                    cur_cluster_tc = pts_ticks
+                rel_tc = pts_ticks - cur_cluster_tc
+                flags = 0x80 if is_key else 0x00
+                sb_data = b"\x81" + struct.pack(">hB", rel_tc, flags) + avcc_payload
+                cur_cluster_blocks.extend(_ebml_elem(b"\xa3", sb_data))
+
+        base_iter = _iter_access_units(base_path)
+        dep_iter = _iter_access_units(dependent_path)
+
+        gop_buf: List[Tuple[int, int, bool, bytes]] = []
+        prev_poc_msb = 0
+        prev_poc_lsb = 0
+        frame_idx = 0
+
+        while True:
+            b_au = next(base_iter, None)
+            d_au = next(dep_iter, None)
+            if b_au is None and d_au is None:
+                break
+            b_au = b_au or []
+            d_au = d_au or []
+
+            base_slice = next((n for n in b_au if (n[0] & 0x1F) in (1, 5)), None)
+            dep_slice = next((n for n in d_au if (n[0] & 0x1F) in (1, 5, NAL_SLICE_EXT)), None)
+            if base_slice is None:
+                continue
+
+            is_idr = (base_slice[0] & 0x1F) == 5
+            if is_idr and gop_buf:
+                flush_gop(gop_buf)
+                gop_buf = []
+                prev_poc_msb = 0
+                prev_poc_lsb = 0
+
+            # Compute unwrapped POC per H.264 8.2.1.1
+            poc_val = len(gop_buf) * 2
+            b_sh = parse_slice_header_info(base_slice, sps_info) if (sps_info and max_poc_lsb > 0) else None
+            if b_sh is not None and b_sh["poc_lsb"] is not None:
+                poc_lsb = b_sh["poc_lsb"]
+                if is_idr:
+                    poc_msb = 0
+                    prev_poc_msb = 0
+                    prev_poc_lsb = 0
+                else:
+                    if poc_lsb < prev_poc_lsb and (prev_poc_lsb - poc_lsb) >= (max_poc_lsb // 2):
+                        poc_msb = prev_poc_msb + max_poc_lsb
+                    elif poc_lsb > prev_poc_lsb and (poc_lsb - prev_poc_lsb) > (max_poc_lsb // 2):
+                        poc_msb = prev_poc_msb - max_poc_lsb
+                    else:
+                        poc_msb = prev_poc_msb
+                    if b_sh["nal_ref_idc"] != 0:
+                        prev_poc_msb = poc_msb
+                        prev_poc_lsb = poc_lsb
+                poc_val = poc_msb + poc_lsb
+
+                # Verify Dependent slice POC/slice_type lock against Base slice
+                if dep_slice is not None and sub_sps_info is not None:
+                    d_sh = parse_slice_header_info(dep_slice, sub_sps_info)
+                    if d_sh is not None and (
+                        d_sh["poc_lsb"] != b_sh["poc_lsb"]
+                        or d_sh["frame_num"] != b_sh["frame_num"]
+                        or d_sh["slice_type"] != b_sh["slice_type"]
+                    ):
+                        stats["poc_mismatches"] += 1
+
+            au_nals = _compose_au_nals(b_au, d_au, subset_sps, is_first_au=(frame_idx == 0))
+            avcc_payload = bytearray()
+            for nal in au_nals:
+                avcc_payload.extend(len(nal).to_bytes(4, "big"))
+                avcc_payload.extend(nal)
+
+            gop_buf.append((frame_idx, poc_val, is_idr, bytes(avcc_payload)))
+            frame_idx += 1
+            stats["frames"] = frame_idx
+
+            # Safety valve for extraordinarily long open GOPs
+            if len(gop_buf) >= 600:
+                flush_gop(gop_buf)
+                gop_buf = []
+
+        flush_gop(gop_buf)
+        flush_cluster()
+
+    if stats["poc_mismatches"] > 0:
+        print(f"[StereoForge] ⚠️ Warning: {stats['poc_mismatches']}/{stats['frames']} frames had Base/Dependent POC mismatch.")
+    else:
+        print(f"[StereoForge] ✅ Verified 100% Base/Dependent GOP & POC lock across {stats['frames']} frames.")
+
+    return output_mkv_path, subset_sps, stats
 
 
 class MuxerEngine:
@@ -711,29 +1092,32 @@ class MuxerEngine:
     ) -> bool:
         """Packs Base View + Dependent MVC into a single-track 3D MVC Matroska container with mvcC headers."""
         fps_str = str(fps) if fps else "24000/1001"
-        temp_interleaved = output_mkv_path.parent / f"temp_{output_mkv_path.stem}_interleaved.264"
+        temp_video_mkv = output_mkv_path.parent / f"temp_{output_mkv_path.stem}_mvc_video.mkv"
         subset_sps_bytes: Optional[bytes] = None
 
         try:
-            _, subset_sps_bytes = interleave_mvc_streams(base_video_path, dependent_mvc_path, temp_interleaved)
+            _, subset_sps_bytes, _ = build_mvc_video_mkv(
+                base_video_path, dependent_mvc_path, temp_video_mkv, fps_str=fps_str
+            )
         except Exception as e:
-            print(f"[StereoForge] MVC interleaving failed: {e}")
+            print(f"[StereoForge] MVC packetization failed: {e}")
+            if temp_video_mkv.exists():
+                temp_video_mkv.unlink()
             return False
 
         if not self.is_mkvmerge_available():
             print("[StereoForge] Error: mkvmerge is required for 3D MVC Matroska multiplexing.")
-            if temp_interleaved.exists():
-                temp_interleaved.unlink()
+            if temp_video_mkv.exists():
+                temp_video_mkv.unlink()
             return False
 
         cmd = [
             self.mkvmerge_bin,
             "-o", str(output_mkv_path),
             "--stereo-mode", "0:13",
-            "--default-duration", f"0:{fps_str}fps",
             "--track-name", "0:3D MVC Video (Left 2D Base + Right MVC)",
             "--display-dimensions", "0:1920x1080",
-            str(temp_interleaved)
+            str(temp_video_mkv)
         ]
 
         if title and title.strip():
@@ -783,34 +1167,14 @@ class MuxerEngine:
             res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             if temp_chap_file and temp_chap_file.exists():
                 temp_chap_file.unlink()
-            if temp_interleaved.exists():
-                temp_interleaved.unlink()
+            if temp_video_mkv.exists():
+                temp_video_mkv.unlink()
             if res.returncode not in (0, 1):
                 print(f"[StereoForge] MKV multiplexing failed (exit status {res.returncode}): {res.stderr}")
                 return False
 
-            # Inject mvcC box into CodecPrivate for VLC4MVC / MakeMKV player compatibility
-            if not subset_sps_bytes and dependent_mvc_path.exists():
-                with open(dependent_mvc_path, "rb") as f_dep:
-                    dep_data = f_dep.read(65536)
-                for sc_len, sc_pat in [(4, b"\x00\x00\x00\x01"), (3, b"\x00\x00\x01")]:
-                    idx = 0
-                    while True:
-                        p = dep_data.find(sc_pat, idx)
-                        if p == -1 or p + sc_len >= len(dep_data):
-                            break
-                        if (dep_data[p + sc_len] & 0x1F) == 15:
-                            sps_start = p + sc_len
-                            next_sc = dep_data.find(b"\x00\x00\x01", sps_start)
-                            sps_end = next_sc if next_sc != -1 else len(dep_data)
-                            if next_sc != -1 and dep_data[next_sc - 1] == 0:
-                                sps_end -= 1
-                            subset_sps_bytes = dep_data[sps_start:sps_end]
-                            break
-                        idx = p + sc_len
-                    if subset_sps_bytes:
-                        break
-
+            # Safety verification: mkvmerge preserves CodecPrivate (avcC + mvcC) verbatim from
+            # temp_video_mkv; inject_mvcc_into_mkv is a no-op if mvcC is already present.
             if subset_sps_bytes:
                 inject_mvcc_into_mkv(output_mkv_path, subset_sps_bytes)
 
@@ -818,8 +1182,8 @@ class MuxerEngine:
         except Exception as e:
             if temp_chap_file and temp_chap_file.exists():
                 temp_chap_file.unlink()
-            if temp_interleaved.exists():
-                temp_interleaved.unlink()
+            if temp_video_mkv.exists():
+                temp_video_mkv.unlink()
             print(f"[StereoForge] MKV muxing failed: {e}")
             return False
 

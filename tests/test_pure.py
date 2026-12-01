@@ -253,22 +253,33 @@ def test_anaglyph_filter_generation():
 def test_h264_encoder_options_tuning():
     from stereoforge.pipeline.pass1_base import get_h264_encoder_options
 
-    nvenc_args = get_h264_encoder_options("h264_nvenc", 20000, strict_bluray=True)
+    nvenc_args = get_h264_encoder_options("h264_nvenc", 20000, strict_bluray=True, fps=24.0)
     assert "-c:v" in nvenc_args
     assert "h264_nvenc" in nvenc_args
     assert "-b:v" in nvenc_args
     assert "20000k" in nvenc_args
     assert "-preset" in nvenc_args
     assert "p4" in nvenc_args
-    assert "-level:v" in nvenc_args
-    assert "4.1" in nvenc_args
+    assert "-profile:v" in nvenc_args and "high" in nvenc_args
+    assert "-level:v" in nvenc_args and "4.1" in nvenc_args
+    assert "-maxrate" in nvenc_args
+    assert "-strict_gop" in nvenc_args
 
-    x264_args = get_h264_encoder_options("libx264", 15000, strict_bluray=False)
+    # 60fps HFR must always select Level 4.2 even when strict_bluray=False
+    nvenc_60 = get_h264_encoder_options("h264_nvenc", 20000, strict_bluray=False, fps=60.0)
+    assert "-profile:v" in nvenc_60 and "high" in nvenc_60
+    assert "-level:v" in nvenc_60 and "4.2" in nvenc_60
+    assert "-maxrate" not in nvenc_60
+
+    x264_args = get_h264_encoder_options("libx264", 15000, strict_bluray=False, fps=24.0)
     assert "-c:v" in x264_args
     assert "libx264" in x264_args
     assert "-preset" in x264_args
     assert "fast" in x264_args
-    assert "-level:v" not in x264_args
+    assert "-profile:v" in x264_args and "high" in x264_args
+    assert "-level:v" in x264_args and "4.1" in x264_args
+    assert "-maxrate" not in x264_args
+    assert any("b-adapt=0:scenecut=0" in a for a in x264_args)
 
 
 def test_wrap_mvc_stream_chunked():
@@ -356,9 +367,36 @@ def test_prefix_nal_generation():
 
     prefix = PrefixNAL.generate(priority_id=0, temporal_id=0)
     assert prefix.startswith(b"\x00\x00\x00\x01")
+    # Per ITU-T H.264 Annex H.7.3.2.12.1 (MVC), Prefix NAL is 4 bytes after start code (total 8 bytes)
+    assert len(prefix) == 8
     nal_header = prefix[4]
     nal_type = nal_header & 0x1F
     assert nal_type == 14  # NAL_PREFIX
+
+
+def test_subset_sps_from_base_sps_parity():
+    from stereoforge.core.mvc_syntax import MVCSubsetSPS, parse_sps_params
+
+    # Real High-profile Level 4.2 (0x2a) SPS with log2_max_fn=8, log2_max_poc_lsb=8, max_ref=4
+    base_sps_42 = bytes.fromhex(
+        "000000016764002aac2ca501e0089f97016a020202800001f480005dc07000000302dc6c00000f42405de511f1c29960"
+    )
+    base_info = parse_sps_params(base_sps_42)
+    assert base_info is not None
+    assert base_info["profile_idc"] == 100
+    assert base_info["level_idc"] == 42
+
+    sub_sps = MVCSubsetSPS.from_base_sps(base_sps_42)
+    assert sub_sps.startswith(b"\x00\x00\x00\x01\x6f")
+    sub_info = parse_sps_params(sub_sps)
+    assert sub_info is not None
+    assert sub_info["profile_idc"] == 128
+    assert sub_info["level_idc"] == base_info["level_idc"] == 42
+    assert sub_info["log2_max_frame_num"] == base_info["log2_max_frame_num"]
+    assert sub_info["log2_max_poc_lsb"] == base_info["log2_max_poc_lsb"]
+    assert sub_info["max_num_ref_frames"] == base_info["max_num_ref_frames"]
+    assert sub_info["width"] == base_info["width"] == 1920
+    assert sub_info["height"] == base_info["height"] == 1080
 
 
 def test_inter_view_disparity_analysis():

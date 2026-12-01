@@ -105,35 +105,69 @@ def get_h264_encoder_options(
     strict_bluray: bool = True,
     fps: float = 24.0
 ) -> list[str]:
-    """Returns optimized FFmpeg encoding arguments for the given H.264 encoder."""
+    """Returns optimized FFmpeg encoding arguments for the given H.264 encoder.
+
+    Enforces deterministic GOP/B-frame cadence, High Profile (100, required base
+    for Stereo High Profile 128), and framerate-compliant H.264 Level (4.1 for
+    <=30fps, 4.2 for 50/60fps, 5.1 for >60fps) so Base View (Left) and Dependent
+    View (Right) share bit-exact GOP structure, POC ordering, and SPS parameters.
+    """
     args = ["-c:v", encoder, "-b:v", f"{bitrate_kbps}k"]
 
-    # Specific tuning per encoder family
+    # 1080p @ <=30fps fits in Level 4.1 (BD standard max 245,760 MB/s)
+    # 1080p @ <=60fps (e.g. 50/60fps HFR) requires Level 4.2 (489,600 MB/s)
+    # 1080p @ >60fps requires Level 5.1
+    if fps <= 30.5:
+        level = "4.1"
+    elif fps <= 60.5:
+        level = "4.2"
+    else:
+        level = "5.1"
+
+    gop = max(1, int(round(fps)))
+
+    # Always enforce High Profile + matching Level + locked deterministic GOP
+    args.extend([
+        "-profile:v", "high",
+        "-level:v", level,
+        "-g", str(gop),
+        "-keyint_min", str(gop),
+    ])
+
+    # Specific deterministic GOP/B-frame tuning per encoder family
     if encoder == "h264_nvenc":
-        args.extend(["-preset", "p4", "-tune", "hq", "-rc:v", "vbr"])
-    elif encoder == "h264_qsv":
-        args.extend(["-preset", "medium"])
-    elif encoder == "h264_amf":
-        args.extend(["-quality", "balanced"])
-    elif encoder == "h264_videotoolbox":
-        args.extend(["-realtime", "0"])
+        args.extend([
+            "-preset", "p4",
+            "-tune", "hq",
+            "-rc:v", "vbr",
+            "-bf", "2",
+            "-b_ref_mode", "disabled",
+            "-rc-lookahead", "0",
+            "-no-scenecut", "1",
+            "-strict_gop", "1",
+            "-forced-idr", "1",
+        ])
     elif encoder == "libx264":
-        args.extend(["-preset", "fast"])
+        args.extend([
+            "-preset", "fast",
+            "-bf", "2",
+            "-sc_threshold", "0",
+            "-x264-params", f"b-adapt=0:scenecut=0:keyint={gop}:min-keyint={gop}:bframes=2:b-pyramid=none:open-gop=0:ref=4",
+        ])
+    elif encoder == "h264_qsv":
+        args.extend(["-preset", "medium", "-bf", "0", "-sc_threshold", "0"])
+    elif encoder == "h264_amf":
+        args.extend(["-quality", "balanced", "-bf", "0", "-sc_threshold", "0"])
+    elif encoder == "h264_videotoolbox":
+        args.extend(["-realtime", "0", "-bf", "0", "-sc_threshold", "0"])
+    else:
+        args.extend(["-bf", "0", "-sc_threshold", "0"])
 
     if strict_bluray:
-        # Enforce Blu-ray Level 4.1 & VBV buffer constraints
-        # 1080p @ <=30fps fits in Level 4.1 (BD standard max 245,760 MB/s)
-        # 1080p @ >30fps (e.g. 50/60fps HFR) requires Level 4.2 (489,600 MB/s)
-        level = "4.1" if fps <= 30.5 else "4.2"
-        gop = max(1, int(round(fps)))
+        # Enforce Blu-ray VBV buffer constraints
         args.extend([
-            "-profile:v", "high",
-            "-level:v", level,
             "-maxrate", "35000k",
             "-bufsize", "30000k",
-            "-g", str(gop),  # Keyframe every 1 second
-            "-keyint_min", str(gop),
-            "-sc_threshold", "0"
         ])
     return args
 

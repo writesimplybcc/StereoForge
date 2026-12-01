@@ -157,6 +157,7 @@ int annex_h_write_subset_sps(
     bs_write_ue(&bs, 1);
 
     bs_write_bit(&bs, 0); // mvc_vui_parameters_present_flag
+    bs_write_bit(&bs, 0); // additional_extension2_flag
     bs_write_trailing_bits(&bs);
 
     // Write Annex B start code + NAL header (nal_ref_idc=3, nal_unit_type=15)

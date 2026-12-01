@@ -11,6 +11,7 @@ Executes the full pipeline:
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Callable, List, Dict, Any
+import json
 import tempfile
 import time
 
@@ -175,7 +176,7 @@ class StereoForgePipeline:
             )
 
             # Stage 2: Pass 2 Dependent View
-            enc_desc = "native stereoforge-core (True MVC)" if job.engine_mode == "native_mvc" else self.dep_encoder.encoder
+            enc_desc = f"{active_enc} (Annex H MVC)" if job.engine_mode == "native_mvc" else active_enc
             report(f"Pass 2: Encoding Right Eye ({dep_kbps} kbps on {enc_desc})...", 0.50)
             success = self.dep_encoder.encode(
                 profile=profile,
@@ -187,7 +188,8 @@ class StereoForgePipeline:
                 strict_bluray=job.strict_bluray,
                 swap_eyes=job.swap_eyes,
                 right_file=job.right_file,
-                use_native_mvc=(job.engine_mode == "native_mvc")
+                use_native_mvc=(job.engine_mode == "native_mvc"),
+                encoder_override=active_enc
             )
 
             if not success:
@@ -218,7 +220,7 @@ class StereoForgePipeline:
                         output_mkv_path=job.output_file,
                         audio_source_path=job.input_file,
                         title=job.title,
-                        fps=str(round(profile.fps, 3)),
+                        fps=profile.fps_str or str(round(profile.fps, 3)),
                         chapter_interval_minutes=job.chapter_interval_minutes,
                         selected_audio_track=job.selected_audio_track,
                         custom_audio_streams=job.custom_audio_streams
