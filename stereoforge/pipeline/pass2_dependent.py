@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Optional, Callable, List, Tuple, Dict, Any
 import subprocess
 import shutil
+import time
 
 from stereoforge.core.manifest import FrameManifest
 from stereoforge.core.mvc_syntax import (
@@ -62,7 +63,19 @@ def _parse_fps_fraction(fps_str: Optional[str], fps_float: float) -> Tuple[int, 
     return int(round(fps_val * 1000)), 1000
 
 
-def _analyze_base_bitstream(base_bitstream_path: Path) -> Optional[Dict[str, Any]]:
+def _format_eta(seconds: float) -> str:
+    """Formats remaining seconds cleanly as MM:SS or H:MM:SS."""
+    sec = max(0, int(round(seconds)))
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
+
+
+def _analyze_base_bitstream(
+    base_bitstream_path: Path,
+    expected_frames: int = 0,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+) -> Optional[Dict[str, Any]]:
     """Inspects Pass 1 Base View H.264 bitstream to extract exact SPS, GOP, B-frame,
     and per-display-frame (slice_type_hint, exact_poc, idr_pic_id) synchronization plan.
 
@@ -113,6 +126,10 @@ def _analyze_base_bitstream(base_bitstream_path: Path) -> Optional[Dict[str, Any
             idr_arg = idr_pic_id if is_idr else None
             display_plan.append((hint, poc_arg, idr_arg))
 
+    scanned_frames = 0
+    last_report_time = time.monotonic()
+    last_report_pct = -1.0
+
     for au in _iter_access_units(base_bitstream_path):
         base_slice = next((n for n in au if (n[0] & 0x1F) in (1, 5)), None)
         if base_slice is None:
@@ -157,10 +174,27 @@ def _analyze_base_bitstream(base_bitstream_path: Path) -> Optional[Dict[str, Any
             poc_val = len(gop_buf) * 2
 
         gop_buf.append((len(gop_buf), poc_val, is_idr, slice_type, sh["idr_pic_id"]))
+        scanned_frames += 1
+
+        if progress_cb and (scanned_frames % 250 == 0):
+            now = time.monotonic()
+            if expected_frames > 0:
+                pct = min(99.9, (scanned_frames / expected_frames) * 100.0)
+                if (pct - last_report_pct >= 5.0 and now - last_report_time >= 0.5) or (now - last_report_time >= 2.0):
+                    progress_cb(min(scanned_frames, expected_frames), expected_frames)
+                    last_report_pct = pct
+                    last_report_time = now
+            elif now - last_report_time >= 2.0:
+                progress_cb(scanned_frames, 0)
+                last_report_time = now
 
     flush_gop()
     if not display_plan:
         return None
+
+    if progress_cb:
+        final_total = expected_frames if expected_frames > 0 else len(display_plan)
+        progress_cb(final_total, final_total)
 
     max_gop = max(gop_lengths) if gop_lengths else len(display_plan)
     return {
@@ -191,7 +225,8 @@ class DependentViewEncoder:
         right_file: Optional[Path] = None,
         progress_cb: Optional[Callable[[int, int], None]] = None,
         use_native_mvc: bool = False,
-        encoder_override: Optional[str] = None
+        encoder_override: Optional[str] = None,
+        status_cb: Optional[Callable[[str, float], None]] = None,
     ) -> bool:
         """Encodes the Dependent View (Right Eye) with exact GOP/POC/SPS parity to Pass 1.
 
@@ -223,6 +258,7 @@ class DependentViewEncoder:
                         swap_eyes=swap_eyes,
                         right_file=right_file,
                         progress_cb=progress_cb,
+                        status_cb=status_cb,
                     ):
                         return True
                     print("[StereoForge] ⚠️ Native x264-mvc encode failed; falling back to temporal MVC wrapper...")
@@ -276,7 +312,8 @@ class DependentViewEncoder:
         strict_bluray: bool = True,
         swap_eyes: bool = False,
         right_file: Optional[Path] = None,
-        progress_cb: Optional[Callable[[int, int], None]] = None
+        progress_cb: Optional[Callable[[int, int], None]] = None,
+        status_cb: Optional[Callable[[str, float], None]] = None,
     ) -> bool:
         """Encodes Dependent View via native x264-mvc (ITU-T H.264 Annex H Stereo High 128)
         with real inter-view prediction from reconstructed Pass 1 Left Eye frames and
@@ -288,7 +325,38 @@ class DependentViewEncoder:
         except Exception:
             return False
 
-        plan = _analyze_base_bitstream(base_bitstream_path)
+        def emit_status(msg: str, pass2_frac: float) -> None:
+            if status_cb:
+                status_cb(msg, max(0.0, min(1.0, pass2_frac)))
+            else:
+                print(f"[StereoForge] {msg}", flush=True)
+
+        expected_frames = len(manifest.frames) if (manifest and getattr(manifest, "frames", None)) else 0
+        emit_status(
+            f"Pass 2a: Analyzing Base View GOP/POC layout... 0.0% (0 / {expected_frames:,} frames)"
+            if expected_frames > 0
+            else "Pass 2a: Analyzing Base View GOP/POC layout...",
+            0.0,
+        )
+
+        def on_analyze_progress(done: int, total: int) -> None:
+            if total > 0:
+                pct = (done / total) * 100.0
+                emit_status(
+                    f"Pass 2a: Analyzing Base View GOP/POC layout... {pct:5.1f}% ({done:,} / {total:,} frames)",
+                    0.15 * (done / total),
+                )
+            else:
+                emit_status(
+                    f"Pass 2a: Analyzing Base View GOP/POC layout... ({done:,} frames scanned)",
+                    0.075,
+                )
+
+        plan = _analyze_base_bitstream(
+            base_bitstream_path,
+            expected_frames=expected_frames,
+            progress_cb=on_analyze_progress,
+        )
         if not plan:
             print("[StereoForge] ⚠️ Failed to parse Pass 1 Base bitstream for x264-mvc sync.")
             return False
@@ -302,7 +370,8 @@ class DependentViewEncoder:
         print(
             f"             Syncing to Base View: {w}x{h} @ {fps_num}/{fps_den} fps, "
             f"Level {sps_info['level_idc'] / 10:.1f}, poc_type={sps_info['poc_type']}, "
-            f"bframes={plan['bframes']}, frames={len(display_plan)}"
+            f"bframes={plan['bframes']}, frames={len(display_plan)}",
+            flush=True,
         )
 
         native = NativeMVCEngine(
@@ -353,6 +422,14 @@ class DependentViewEncoder:
         frame_sz = luma_sz + 2 * uv_sz
         total_frames = len(display_plan)
         emitted_frames = 0
+        enc_start = time.monotonic()
+        last_enc_log_time = enc_start
+        last_enc_log_pct = -1.0
+
+        emit_status(
+            f"Pass 2b: Encoding Right Eye (x264-mvc)...   0.0% (0 / {total_frames:,} frames)",
+            0.15,
+        )
 
         try:
             with open(output_dependent_mvc, "wb") as fout:
@@ -383,8 +460,31 @@ class DependentViewEncoder:
                         emitted_frames += 1
 
                     f_idx += 1
-                    if progress_cb and total_frames > 0 and (f_idx % 10 == 0 or f_idx == total_frames):
-                        progress_cb(f_idx, total_frames)
+                    if total_frames > 0 and (f_idx % 10 == 0 or f_idx == total_frames):
+                        if progress_cb:
+                            progress_cb(f_idx, total_frames)
+                        now = time.monotonic()
+                        pct = (f_idx / total_frames) * 100.0
+                        elapsed_enc = max(now - enc_start, 1e-6)
+                        should_log = (
+                            f_idx == total_frames
+                            or ((pct - last_enc_log_pct >= 2.0) and (now - last_enc_log_time >= 1.0))
+                            or (now - last_enc_log_time >= 3.0)
+                        )
+                        if should_log:
+                            cur_fps = f_idx / elapsed_enc
+                            rem_frames = total_frames - f_idx
+                            if rem_frames > 0 and cur_fps > 0:
+                                eta_str = f" | ETA {_format_eta(rem_frames / cur_fps)}"
+                            else:
+                                eta_str = ""
+                            emit_status(
+                                f"Pass 2b: Encoding Right Eye (x264-mvc)... {pct:5.1f}% "
+                                f"({f_idx:,} / {total_frames:,} frames | {cur_fps:.1f} fps{eta_str})",
+                                0.15 + 0.85 * (f_idx / total_frames),
+                            )
+                            last_enc_log_pct = pct
+                            last_enc_log_time = now
 
                 # Drain all delayed frames from lookahead / frame-threading / B-frame reorder buffer
                 while True:

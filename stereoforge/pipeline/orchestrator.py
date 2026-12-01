@@ -79,7 +79,7 @@ class StereoForgePipeline:
         start_time = time.time()
 
         def report(msg: str, pct: float):
-            print(f"[StereoForge] {pct*100:5.1f}% - {msg}")
+            print(f"[StereoForge] {pct*100:5.1f}% - {msg}", flush=True)
             if progress_cb:
                 progress_cb(msg, pct)
 
@@ -185,6 +185,11 @@ class StereoForgePipeline:
                 except Exception:
                     pass
             report(f"Pass 2: Encoding Right Eye ({dep_kbps} kbps on {enc_desc})...", 0.50)
+
+            def pass2_status(msg: str, stage_frac: float):
+                overall_pct = 0.50 + 0.35 * max(0.0, min(1.0, stage_frac))
+                report(msg, overall_pct)
+
             success = self.dep_encoder.encode(
                 profile=profile,
                 base_bitstream_path=base_264,
@@ -196,7 +201,8 @@ class StereoForgePipeline:
                 swap_eyes=job.swap_eyes,
                 right_file=job.right_file,
                 use_native_mvc=(job.engine_mode == "native_mvc"),
-                encoder_override=active_enc
+                encoder_override=active_enc,
+                status_cb=pass2_status,
             )
 
             if not success:
