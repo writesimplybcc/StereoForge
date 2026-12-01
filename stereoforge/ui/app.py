@@ -744,7 +744,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         set_layout.addLayout(slider_row)
 
         self.bitrate_slider = QSlider(Qt.Horizontal)
-        self.bitrate_slider.setRange(5, 120)
+        self.bitrate_slider.setRange(5, 80)
         self.bitrate_slider.setValue(35)
         self.bitrate_slider.valueChanged.connect(self.on_bitrate_changed)
         set_layout.addWidget(self.bitrate_slider)
@@ -1126,7 +1126,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
 
         sel_bitrate_row.addWidget(QLabel("Slider:"))
         self.sel_bitrate_slider = QSlider(Qt.Horizontal)
-        self.sel_bitrate_slider.setRange(5, 120)
+        self.sel_bitrate_slider.setRange(5, 80)
         self.sel_bitrate_slider.setValue(35)
         self.sel_bitrate_slider.setTickPosition(QSlider.TicksBelow)
         self.sel_bitrate_slider.setTickInterval(5)
@@ -1418,7 +1418,7 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
 
         # Bitrate Slider & Combo
         val = job.target_bitrate_mbps
-        val_clamped = max(5, min(120, val))
+        val_clamped = max(5, min(80, val))
         self.sel_bitrate_slider.setValue(val_clamped)
         left = val_clamped * 0.70
         right = val_clamped * 0.30
