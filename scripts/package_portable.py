@@ -31,7 +31,7 @@ def build_package():
     shutil.copytree(
         REPO_ROOT / "stereoforge_core",
         TARGET_DIR / "stereoforge_core",
-        ignore=shutil.ignore_patterns("*.obj", "*.iobj", "*.ipdb", "*.tlog"),
+        ignore=shutil.ignore_patterns("*.obj", "*.iobj", "*.ipdb", "*.tlog", "subprojects", "build", "__pycache__"),
         dirs_exist_ok=True
     )
 

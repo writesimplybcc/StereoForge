@@ -1,12 +1,12 @@
 /**
  * @file stereoforge_mvc.h
- * @brief Public C API for StereoForge True Inter-View MVC Core Engine.
+ * @brief Public C API for StereoForge True Inter-View MVC Core Engine (x264-mvc).
  *
- * Implements Phase 1 of StereoForge Core:
- * - Annex H Multiview Video Coding (MVC) bitstream synthesis.
- * - Hardware Base View reconstruction buffer ingestion.
- * - Inter-view reference frame injection into RefPicList0.
- * - Native Subset SPS (NAL 15) and Coded Slice Extension (NAL 20) emission.
+ * Implements genuine ITU-T H.264 Annex H Multiview Video Coding (Stereo High Profile 128):
+ * - Full CABAC/DCT/8x8-transform/deblocking/chroma encoding via patched libx264-mvc.
+ * - Reconstructed Base View (Left Eye) YUV420p inter-view reference injection into RefPicList0.
+ * - Anchor Inter-View P-slices (non_idr_flag=0, anchor_pic_flag=1) & Non-Anchor P/B slices.
+ * - Independent pps_id=1 referencing Subset SPS (NAL 15) for seamless NVENC+x264-mvc pairing.
  */
 
 #ifndef STEREOFORGE_MVC_H
@@ -43,7 +43,13 @@ extern "C" {
 #define STEREOFORGE_NAL_SUBSET_SPS    15
 #define STEREOFORGE_NAL_SLICE_EXT     20
 
-/** Configuration for MVC encoder instance */
+/** Slice type hints for stereoforge_frame_t.slice_type_hint */
+#define STEREOFORGE_SLICE_AUTO         0
+#define STEREOFORGE_SLICE_IDR          1
+#define STEREOFORGE_SLICE_P            2
+#define STEREOFORGE_SLICE_B            3
+
+/** Configuration for MVC encoder instance (zero-initialized fields use safe defaults) */
 typedef struct {
     int width;
     int height;
@@ -51,12 +57,24 @@ typedef struct {
     int fps_den;
     int bitrate_kbps;
     int gop_size;
-    int strict_bluray;     /**< 1 = Enforce Blu-ray Level 4.1 & VBV buffer limits */
+    int strict_bluray;     /**< 1 = Enforce Blu-ray VBV buffer limits */
     int view_id_base;      /**< Default: 0 (Left Eye) */
     int view_id_dep;       /**< Default: 1 (Right Eye) */
+
+    /* x264-mvc Annex H synchronization parameters (0 = safe default/auto) */
+    int level_idc;          /**< Exact H.264 level_idc (41, 42, 51; 0 = auto from fps) */
+    int log2_max_frame_num; /**< Base SPS log2_max_frame_num (4..16; 0 = auto) */
+    int log2_max_poc_lsb;   /**< Base SPS log2_max_poc_lsb (4..16; 0 = auto) */
+    int poc_type_mode;      /**< 0 = auto, 1 = force poc_type 0, 2 = force poc_type 2 */
+    int bframes;            /**< B-frame count matching Pass 1 (0, 1, 2...) */
+    int pps_id;             /**< Independent PPS ID for Dependent View (0 -> defaults to 1; -1 -> force 0) */
+    int ref_frames;         /**< Temporal reference frames in View 1 DPB (0 -> default 3) */
+    float crf;              /**< If > 0.0, use CRF mode instead of ABR bitrate_kbps */
+    int preset_idx;         /**< 0=default(fast), 1=ultrafast, 2=superfast, 3=veryfast, 4=faster, 5=fast, 6=medium, 7=slow */
+    int threads;            /**< 0 = auto, >0 = explicit thread count (1 = zero-latency single thread) */
 } stereoforge_mvc_config_t;
 
-/** Frame input container */
+/** Frame input container (YUV420p) */
 typedef struct {
     const uint8_t* y_plane;
     const uint8_t* u_plane;
@@ -66,6 +84,13 @@ typedef struct {
     int64_t pts;
     int64_t dts;
     int is_keyframe;       /**< 1 if IDR/anchor frame, 0 otherwise */
+
+    /* Exact frame synchronization to Pass 1 Base View */
+    int slice_type_hint;   /**< STEREOFORGE_SLICE_AUTO / IDR / P / B */
+    int b_poc_override;    /**< 1 = use exact poc value below */
+    int poc;               /**< Exact unwrapped TopFieldOrderCnt matching Base View */
+    int idr_pic_id;        /**< Optional exact idr_pic_id (0 = auto unless b_idr_pic_id_override=1) */
+    int b_idr_pic_id_override; /**< 1 = use exact idr_pic_id above */
 } stereoforge_frame_t;
 
 /** Output packet container */
@@ -89,18 +114,12 @@ typedef struct {
 typedef struct stereoforge_mvc_ctx stereoforge_mvc_ctx_t;
 
 /**
- * @brief Initializes the native MVC encoder instance.
- * @param cfg Encoder configuration parameters.
- * @return Pointer to opaque context, or NULL on failure.
+ * @brief Initializes the native x264-mvc encoder instance.
  */
 STEREOFORGE_API stereoforge_mvc_ctx_t* stereoforge_mvc_init(const stereoforge_mvc_config_t* cfg);
 
 /**
  * @brief Generates Annex H Subset SPS (NAL Unit Type 15) bitstream header.
- * @param ctx Encoder context.
- * @param out_buf Output buffer for the NAL unit (including 4-byte start code).
- * @param max_len Maximum capacity of out_buf.
- * @return Number of bytes written, or negative error code.
  */
 STEREOFORGE_API int stereoforge_mvc_get_subset_sps(
     stereoforge_mvc_ctx_t* ctx,
@@ -109,13 +128,20 @@ STEREOFORGE_API int stereoforge_mvc_get_subset_sps(
 );
 
 /**
+ * @brief Generates full Dependent View headers: Subset SPS (NAL 15) + PPS (NAL 8, pps_id=1).
+ */
+STEREOFORGE_API int stereoforge_mvc_get_headers(
+    stereoforge_mvc_ctx_t* ctx,
+    uint8_t* out_buf,
+    size_t max_len
+);
+
+/**
  * @brief Encodes a Dependent View (Right Eye) frame using the Left Eye as inter-view reference.
  *
- * @param ctx Encoder context.
- * @param right_frame Raw Right Eye input frame.
- * @param left_recon_frame Reconstructed Left Eye frame (from Base View decoder).
- * @param out_packet Output packet to receive Annex H NAL 20 slices.
- * @return 0 on success, negative error code on failure.
+ * Note: Because x264-mvc may buffer frames for B-frame reordering or frame-threading,
+ * a return value of 0 with out_packet->size == 0 indicates the frame was buffered cleanly
+ * and no output AU is ready yet. Always call stereoforge_mvc_flush() at EOF to drain remaining AUs.
  */
 STEREOFORGE_API int stereoforge_mvc_encode_frame(
     stereoforge_mvc_ctx_t* ctx,
@@ -125,13 +151,16 @@ STEREOFORGE_API int stereoforge_mvc_encode_frame(
 );
 
 /**
+ * @brief Flushes one delayed frame from x264-mvc at end-of-stream.
+ * @return 1 if an encoded frame was written to out_packet, 0 when flushing is complete, <0 on error.
+ */
+STEREOFORGE_API int stereoforge_mvc_flush(
+    stereoforge_mvc_ctx_t* ctx,
+    stereoforge_packet_t* out_packet
+);
+
+/**
  * @brief Computes fast block-based horizontal disparity between Left and Right frames.
- *
- * @param ctx Encoder context.
- * @param right_y Luma plane of Right Eye.
- * @param left_y Luma plane of Left Eye.
- * @param out_disparity Array of disparity vectors (size: (width/16) * (height/16)).
- * @return Number of macroblocks processed, or negative on error.
  */
 STEREOFORGE_API int stereoforge_mvc_estimate_disparity(
     stereoforge_mvc_ctx_t* ctx,
@@ -142,7 +171,6 @@ STEREOFORGE_API int stereoforge_mvc_estimate_disparity(
 
 /**
  * @brief Closes and frees the encoder context.
- * @param ctx Encoder context to destroy.
  */
 STEREOFORGE_API void stereoforge_mvc_close(stereoforge_mvc_ctx_t* ctx);
 

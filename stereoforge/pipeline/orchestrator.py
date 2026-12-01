@@ -177,6 +177,13 @@ class StereoForgePipeline:
 
             # Stage 2: Pass 2 Dependent View
             enc_desc = f"{active_enc} (Annex H MVC)" if job.engine_mode == "native_mvc" else active_enc
+            if job.engine_mode == "native_mvc":
+                try:
+                    from stereoforge_core.python.native_bridge import NativeMVCEngine
+                    if NativeMVCEngine.is_available() and NativeMVCEngine.is_x264_mvc():
+                        enc_desc = "native x264-mvc (True Inter-View MVC)"
+                except Exception:
+                    pass
             report(f"Pass 2: Encoding Right Eye ({dep_kbps} kbps on {enc_desc})...", 0.50)
             success = self.dep_encoder.encode(
                 profile=profile,

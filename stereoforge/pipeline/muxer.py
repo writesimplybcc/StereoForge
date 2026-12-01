@@ -148,7 +148,11 @@ def _encode_vint(val: int, length: int) -> bytes:
     return bytes(res)
 
 
-def inject_mvcc_into_mkv(mkv_path: Union[str, Path], subset_sps_bytes: bytes) -> bool:
+def inject_mvcc_into_mkv(
+    mkv_path: Union[str, Path],
+    subset_sps_bytes: bytes,
+    dep_pps_bytes: Optional[bytes] = None
+) -> bool:
     """Injects an ISO/IEC 14496-15 mvcC box into the Matroska video track's CodecPrivate.
 
     VLC4MVC's demuxer (matroska_segment_parse.cpp) and decoder (vlc4mvc.c) inspect
@@ -229,9 +233,21 @@ def inject_mvcc_into_mkv(mkv_path: Union[str, Path], subset_sps_bytes: bytes) ->
         mvcc_body.extend(sps_bytes)
         mvcc_body.extend(len(subset_sps_raw).to_bytes(2, "big"))
         mvcc_body.extend(subset_sps_raw)
-        mvcc_body.append(0x01)          # numOfPictureParameterSets = 1
-        mvcc_body.extend(len(pps_bytes).to_bytes(2, "big"))
-        mvcc_body.extend(pps_bytes)
+        pps_entries = [pps_bytes] if pps_bytes else []
+        if dep_pps_bytes:
+            if dep_pps_bytes.startswith(b"\x00\x00\x00\x01"):
+                dep_pps_raw = dep_pps_bytes[4:]
+            elif dep_pps_bytes.startswith(b"\x00\x00\x01"):
+                dep_pps_raw = dep_pps_bytes[3:]
+            else:
+                dep_pps_raw = dep_pps_bytes
+            if dep_pps_raw and dep_pps_raw not in pps_entries:
+                pps_entries.append(dep_pps_raw)
+
+        mvcc_body.append(len(pps_entries))
+        for p_entry in pps_entries:
+            mvcc_body.extend(len(p_entry).to_bytes(2, "big"))
+            mvcc_body.extend(p_entry)
 
         mvcc_box = (len(mvcc_body) + 8).to_bytes(4, "big") + b"mvcC" + bytes(mvcc_body)
         expand_len = len(mvcc_box)
@@ -431,8 +447,17 @@ def _parse_fps_value(fps_str: Optional[str]) -> float:
         return 24000.0 / 1001.0
 
 
-def _build_avcc_mvcc_codec_private(sps: bytes, pps: bytes, subset_sps: bytes) -> bytes:
-    """Builds a Matroska V_MPEG4/ISO/AVC CodecPrivate containing avcC + ISO/IEC 14496-15 mvcC."""
+def _build_avcc_mvcc_codec_private(
+    sps: bytes,
+    pps: bytes,
+    subset_sps: bytes,
+    dep_pps: Optional[bytes] = None
+) -> bytes:
+    """Builds a Matroska V_MPEG4/ISO/AVC CodecPrivate containing avcC + ISO/IEC 14496-15 mvcC.
+
+    When Dependent View uses an independent PPS (e.g. pps_id=1 from x264-mvc while Base View
+    uses pps_id=0 from NVENC), both PPS[0] and PPS[1] are stored in the mvcC box.
+    """
     avcc = bytearray([
         0x01,
         sps[1] if len(sps) >= 4 else 0x64,
@@ -451,6 +476,10 @@ def _build_avcc_mvcc_codec_private(sps: bytes, pps: bytes, subset_sps: bytes) ->
     mvc_compat = subset_sps[2] if len(subset_sps) >= 4 else 0x00
     mvc_level = subset_sps[3] if len(subset_sps) >= 4 else (sps[3] if len(sps) >= 4 else 0x29)
 
+    pps_list = [pps]
+    if dep_pps and dep_pps != pps:
+        pps_list.append(dep_pps)
+
     mvcc_body = bytearray([
         0x01,          # configurationVersion
         mvc_profile,   # Stereo High (128 = 0x80)
@@ -463,9 +492,10 @@ def _build_avcc_mvcc_codec_private(sps: bytes, pps: bytes, subset_sps: bytes) ->
     mvcc_body.extend(sps)
     mvcc_body.extend(len(subset_sps).to_bytes(2, "big"))
     mvcc_body.extend(subset_sps)
-    mvcc_body.append(0x01)
-    mvcc_body.extend(len(pps).to_bytes(2, "big"))
-    mvcc_body.extend(pps)
+    mvcc_body.append(len(pps_list))
+    for p_nal in pps_list:
+        mvcc_body.extend(len(p_nal).to_bytes(2, "big"))
+        mvcc_body.extend(p_nal)
 
     mvcc_box = (len(mvcc_body) + 8).to_bytes(4, "big") + b"mvcC" + bytes(mvcc_body)
     return bytes(avcc) + mvcc_box
@@ -495,26 +525,41 @@ def _compose_au_nals(
     base_au: List[bytes],
     dep_au: List[bytes],
     subset_sps: Optional[bytes],
-    is_first_au: bool = False
+    is_first_au: bool = False,
+    dep_pps: Optional[bytes] = None
 ) -> List[bytes]:
     """Orders NAL units for a single MVC Access Unit per ITU-T H.264 Annex H Section 7.4.1.2.3:
-    [SPS(7)?, PPS(8)?, SubsetSPS(15)?, SEI(6)?, Prefix(14)+BaseSlice(1/5)..., DepSlice(20)...]
+    [SPS(7)?, PPS[0](8)?, SubsetSPS(15)?, PPS[1](8)?, SEI(6)?, Prefix(14)+BaseSlice(1/5)..., DepSlice(20)...]
     """
     out: List[bytes] = []
     has_sps = False
+    base_pps_set = set()
     has_prefix_in_base = any((n[0] & 0x1F) == NAL_PREFIX for n in base_au)
 
-    # 1. Parameter sets (SPS, PPS, Subset SPS) MUST precede all VCL slices
+    # Detect if Dependent View uses inter-view prediction from Base View in this AU
+    dep_uses_interview = any(
+        (n[0] & 0x1F) == NAL_SLICE_EXT and len(n) >= 4 and ((n[3] >> 1) & 1) == 1
+        for n in dep_au
+    )
+
+    # 1. Parameter sets (SPS, PPS[0], Subset SPS, PPS[1]) MUST precede all VCL slices
     for n in base_au:
         nt = n[0] & 0x1F
         if nt in (7, 8):
             out.append(n)
             if nt == 7:
                 has_sps = True
+            elif nt == 8:
+                base_pps_set.add(n)
 
     dep_sub_sps = next((n for n in dep_au if (n[0] & 0x1F) == NAL_SUBSET_SPS), None)
     if (has_sps or is_first_au or dep_sub_sps is not None) and (dep_sub_sps or subset_sps):
         out.append(dep_sub_sps or subset_sps)
+
+    dep_pps_in_au = next((n for n in dep_au if (n[0] & 0x1F) == 8), None)
+    eff_dep_pps = dep_pps_in_au or (dep_pps if (has_sps or is_first_au) else None)
+    if eff_dep_pps is not None and eff_dep_pps not in base_pps_set:
+        out.append(eff_dep_pps)
 
     # 2. Base SEI messages
     for n in base_au:
@@ -535,7 +580,7 @@ def _compose_au_nals(
                         nal_ref_idc=nal_ref_idc,
                         non_idr_flag=(not is_idr),
                         anchor_pic_flag=is_idr,
-                        inter_view_flag=False,
+                        inter_view_flag=dep_uses_interview,
                         include_start_code=False,
                     )
                 )
@@ -566,13 +611,16 @@ def interleave_mvc_streams(base_path: Path, dependent_path: Path, output_path: P
     AUD (9) -> SPS (7) -> PPS (8) -> Subset SPS (15) -> SEI (6) -> Prefix (14) + Base (1/5) -> Dep (20).
     """
     subset_sps_bytes: Optional[bytes] = None
+    dep_pps_bytes: Optional[bytes] = None
     for nal in _iter_annexb_nals(dependent_path):
         nt = nal[0] & 0x1F
-        if nt == NAL_SUBSET_SPS:
+        if nt == NAL_SUBSET_SPS and subset_sps_bytes is None:
             subset_sps_bytes = nal
-            break
-        if nt == 7 and subset_sps_bytes is None and len(nal) >= 5 and nal[1] in (100, 110, 122, 244):
+        elif nt == 7 and subset_sps_bytes is None and len(nal) >= 5 and nal[1] in (100, 110, 122, 244):
             subset_sps_bytes = MVCSubsetSPS.from_base_sps(nal, include_start_code=False)
+        elif nt == 8 and dep_pps_bytes is None:
+            dep_pps_bytes = nal
+        if subset_sps_bytes is not None and dep_pps_bytes is not None:
             break
 
     sc = b"\x00\x00\x00\x01"
@@ -588,7 +636,9 @@ def interleave_mvc_streams(base_path: Path, dependent_path: Path, output_path: P
             if b_au is None and d_au is None:
                 break
             fout.write(aud_delimiter)
-            nals = _compose_au_nals(b_au or [], d_au or [], subset_sps_bytes, is_first_au=(idx == 0))
+            nals = _compose_au_nals(
+                b_au or [], d_au or [], subset_sps_bytes, is_first_au=(idx == 0), dep_pps=dep_pps_bytes
+            )
             for nal in nals:
                 fout.write(sc)
                 fout.write(nal)
@@ -629,13 +679,16 @@ def build_mvc_video_mkv(
             break
 
     subset_sps: Optional[bytes] = None
+    dep_pps: Optional[bytes] = None
     for nal in _iter_annexb_nals(dependent_path):
         nt = nal[0] & 0x1F
-        if nt == NAL_SUBSET_SPS:
+        if nt == NAL_SUBSET_SPS and subset_sps is None:
             subset_sps = nal
-            break
-        if nt == 7 and subset_sps is None:
+        elif nt == 7 and subset_sps is None:
             subset_sps = MVCSubsetSPS.from_base_sps(nal, include_start_code=False)
+        elif nt == 8 and dep_pps is None:
+            dep_pps = nal
+        if subset_sps is not None and dep_pps is not None:
             break
 
     if subset_sps is None and base_sps is not None:
@@ -651,7 +704,7 @@ def build_mvc_video_mkv(
     fps = _parse_fps_value(fps_str)
     tc_scale_ns = 100000  # 0.1 ms ticks for exact 23.976 / 59.94 fps timing
     default_dur_ns = int(round(1e9 / fps))
-    codec_priv = _build_avcc_mvcc_codec_private(base_sps, base_pps, subset_sps)
+    codec_priv = _build_avcc_mvcc_codec_private(base_sps, base_pps, subset_sps, dep_pps=dep_pps)
 
     ebml_header = _ebml_elem(
         b"\x1a\x45\xdf\xa3",
@@ -785,17 +838,25 @@ def build_mvc_video_mkv(
                         prev_poc_lsb = poc_lsb
                 poc_val = poc_msb + poc_lsb
 
-                # Verify Dependent slice POC/slice_type lock against Base slice
+                # Verify Dependent slice POC & anchor/slice_type lock against Base slice
+                # Note: On Anchor AUs (Base IDR = I-slice), Dependent View may legally be
+                # an inter-view P-slice (slice_type=0, is_idr=True) per ITU-T H.264 Annex H.
                 if dep_slice is not None and sub_sps_info is not None:
                     d_sh = parse_slice_header_info(dep_slice, sub_sps_info)
-                    if d_sh is not None and (
-                        d_sh["poc_lsb"] != b_sh["poc_lsb"]
-                        or d_sh["frame_num"] != b_sh["frame_num"]
-                        or d_sh["slice_type"] != b_sh["slice_type"]
-                    ):
-                        stats["poc_mismatches"] += 1
+                    if d_sh is not None:
+                        poc_mismatch = (
+                            d_sh["poc_lsb"] is not None
+                            and b_sh["poc_lsb"] is not None
+                            and d_sh["poc_lsb"] != b_sh["poc_lsb"]
+                        )
+                        type_mismatch = (
+                            d_sh["is_idr"] != b_sh["is_idr"]
+                            or ((d_sh["slice_type"] == 1) != (b_sh["slice_type"] == 1))
+                        )
+                        if poc_mismatch or type_mismatch:
+                            stats["poc_mismatches"] += 1
 
-            au_nals = _compose_au_nals(b_au, d_au, subset_sps, is_first_au=(frame_idx == 0))
+            au_nals = _compose_au_nals(b_au, d_au, subset_sps, is_first_au=(frame_idx == 0), dep_pps=dep_pps)
             avcc_payload = bytearray()
             for nal in au_nals:
                 avcc_payload.extend(len(nal).to_bytes(4, "big"))

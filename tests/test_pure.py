@@ -505,6 +505,166 @@ def test_cross_platform_assets_and_scripts():
     assert not any(enc == "h264_mf" for enc, _ in all_encs)
 
 
+def test_mvcc_dual_pps_and_interview_prefix():
+    """Verify mvcC carries both PPS[0] and PPS[1] and AU composer sets inter_view_flag on Base Prefix NAL 14."""
+    from stereoforge.pipeline.muxer import _build_avcc_mvcc_codec_private, _compose_au_nals
+    from stereoforge.core.mvc_syntax import (
+        MVCSubsetSPS,
+        MVCBitstreamHeader,
+        MVCViewInfo,
+        NAL_SUBSET_SPS,
+        NAL_SLICE_EXT,
+        NAL_PREFIX,
+    )
+
+    base_sps = bytes([0x67, 0x64, 0x00, 0x29, 0xAC, 0xD9, 0x40, 0x78, 0x02, 0x27, 0xE5, 0xC0, 0x44, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xF0, 0x3C, 0x60, 0xC6, 0x58])
+    base_pps = bytes([0x68, 0xEB, 0xE3, 0xCB, 0x22, 0xC0])
+    dep_pps = bytes([0x68, 0xCE, 0x38, 0x80])  # Distinct PPS (e.g. pps_id=1 from x264-mvc)
+    subset_sps = MVCSubsetSPS.generate(1920, 1080, level_idc=41)[4:]
+
+    cp = _build_avcc_mvcc_codec_private(base_sps, base_pps, subset_sps, dep_pps=dep_pps)
+    mvcc_idx = cp.find(b"mvcC")
+    assert mvcc_idx != -1, "mvcC box missing in CodecPrivate"
+    mvcc_body = cp[mvcc_idx + 4:]
+    # Walk mvcC body: 5 header bytes + numSPS(1) + 2*(2+len) -> numPPS
+    p = 5
+    num_sps = mvcc_body[p]
+    assert num_sps == 2
+    p += 1
+    for _ in range(num_sps):
+        slen = int.from_bytes(mvcc_body[p:p + 2], "big")
+        p += 2 + slen
+    num_pps = mvcc_body[p]
+    assert num_pps == 2, f"Expected 2 PPS entries in mvcC (PPS[0] + PPS[1]), got {num_pps}"
+
+    # Verify _compose_au_nals emits PPS[1] after Subset SPS and sets inter_view_flag=1 on Prefix NAL 14
+    base_idr = bytes([0x65, 0x88, 0x84, 0x00, 0x10])
+    mvc_ext_iv = MVCBitstreamHeader.pack_nal_header_extension(
+        MVCViewInfo(view_id=1, is_base_view=False, inter_view_flag=True, anchor_pic_flag=True),
+        non_idr_flag=False,
+    )
+    dep_anchor = bytes([(3 << 5) | NAL_SLICE_EXT]) + mvc_ext_iv + bytes([0x88, 0x84, 0x00, 0x10])
+
+    nals = _compose_au_nals(
+        [base_sps, base_pps, base_idr],
+        [subset_sps, dep_pps, dep_anchor],
+        subset_sps,
+        is_first_au=True,
+        dep_pps=dep_pps,
+    )
+    types = [n[0] & 0x1F for n in nals]
+    assert types == [7, 8, NAL_SUBSET_SPS, 8, NAL_PREFIX, 5, NAL_SLICE_EXT], f"Unexpected AU NAL order: {types}"
+    assert nals[3] == dep_pps
+    prefix_nal = nals[4]
+    assert len(prefix_nal) == 4
+    assert ((prefix_nal[3] >> 1) & 1) == 1, "Prefix NAL 14 must set inter_view_flag=1 when View 1 uses inter-view ref"
+
+
+def test_native_x264_mvc_encode():
+    """Verify native stereoforge-core x264-mvc encodes Annex H Stereo High (128) inter-view frames."""
+    from stereoforge_core.python.native_bridge import NativeMVCEngine, SLICE_IDR, SLICE_P, SLICE_B
+    from stereoforge.core.mvc_syntax import (
+        NAL_SUBSET_SPS,
+        NAL_SLICE_EXT,
+        parse_sps_params,
+        parse_slice_header_info,
+    )
+
+    if not (NativeMVCEngine.is_available() and NativeMVCEngine.is_x264_mvc()):
+        return
+
+    w, h = 256, 144
+    luma_sz = w * h
+    uv_sz = (w // 2) * (h // 2)
+    u_plane = bytes([128] * uv_sz)
+    v_plane = bytes([128] * uv_sz)
+
+    # Display-order plan for 12 frames with bframes=2: IDR(0), B(2), B(4), P(6), B(8), B(10), P(12), B(14), B(16), P(18), B(20), P(22)
+    plan = [
+        (SLICE_IDR, 0, 0),
+        (SLICE_B, 2, None),
+        (SLICE_B, 4, None),
+        (SLICE_P, 6, None),
+        (SLICE_B, 8, None),
+        (SLICE_B, 10, None),
+        (SLICE_P, 12, None),
+        (SLICE_B, 14, None),
+        (SLICE_B, 16, None),
+        (SLICE_P, 18, None),
+        (SLICE_B, 20, None),
+        (SLICE_P, 22, None),
+    ]
+
+    eng = NativeMVCEngine(
+        width=w, height=h, bitrate_kbps=2000, fps_num=24000, fps_den=1001,
+        strict_bluray=True, gop_size=24, level_idc=41, log2_max_frame_num=4,
+        log2_max_poc_lsb=5, poc_type=0, bframes=2, pps_id=1, ref_frames=3,
+    )
+    chunks = []
+    try:
+        for i, (hint, poc, idr_id) in enumerate(plan):
+            left_y = bytes(((x + y * 2 + i * 5) & 0xFF) for y in range(h) for x in range(w))
+            right_y = bytes((((x + 6) + y * 2 + i * 5) & 0xFF) for y in range(h) for x in range(w))
+            pkt = eng.encode_dependent_frame(
+                right_y=right_y, right_u=u_plane, right_v=v_plane,
+                left_y=left_y, left_u=u_plane, left_v=v_plane,
+                is_keyframe=(hint == SLICE_IDR), pts=i, dts=i,
+                slice_type_hint=hint, poc=poc, idr_pic_id=idr_id,
+            )
+            if pkt:
+                chunks.append(pkt)
+        while True:
+            pkt = eng.flush()
+            if pkt is None:
+                break
+            chunks.append(pkt)
+    finally:
+        eng.close()
+
+    assert len(chunks) == len(plan), f"Expected {len(plan)} encoded frames, got {len(chunks)}"
+
+    stream = b"".join(chunks)
+    # Split Annex B NALs (both 3-byte 00 00 01 and 4-byte 00 00 00 01 start codes)
+    sc_list = []
+    pos = 0
+    while True:
+        idx = stream.find(b"\x00\x00\x01", pos)
+        if idx == -1:
+            break
+        if idx > 0 and stream[idx - 1] == 0:
+            sc_list.append((idx - 1, 4))
+        else:
+            sc_list.append((idx, 3))
+        pos = idx + 3
+    nals = []
+    for k, (sp, sl) in enumerate(sc_list):
+        ep = sc_list[k + 1][0] if k + 1 < len(sc_list) else len(stream)
+        nal = stream[sp + sl:ep]
+        if nal:
+            nals.append(nal)
+
+    sub_sps = next((n for n in nals if (n[0] & 0x1F) == NAL_SUBSET_SPS), None)
+    pps = next((n for n in nals if (n[0] & 0x1F) == 8), None)
+    slices = [n for n in nals if (n[0] & 0x1F) == NAL_SLICE_EXT]
+
+    assert sub_sps is not None, "Subset SPS (NAL 15) missing from x264-mvc output"
+    assert pps is not None, "PPS (NAL 8) missing from x264-mvc output"
+    assert len(slices) == len(plan), f"Expected {len(plan)} NAL 20 slices, got {len(slices)}"
+
+    sps_info = parse_sps_params(sub_sps)
+    assert sps_info["profile_idc"] == 128, f"Expected Stereo High (128), got {sps_info['profile_idc']}"
+    assert sps_info["level_idc"] == 41
+
+    # Frame 0 must be an Anchor P-slice with non_idr_flag=0, anchor_pic_flag=1, inter_view_flag=1, pps_id=1
+    s0 = slices[0]
+    sh0 = parse_slice_header_info(s0, sps_info)
+    assert sh0["is_idr"] is True
+    assert sh0["slice_type"] == 0, f"Expected Anchor P-slice (0), got {sh0['slice_type']}"
+    assert sh0["pps_id"] == 1
+    assert ((s0[3] >> 2) & 1) == 1, "anchor_pic_flag must be 1 on Anchor AU"
+    assert ((s0[3] >> 1) & 1) == 1, "inter_view_flag must be 1 on x264-mvc slice"
+
+
 if __name__ == "__main__":
     test_frame_manifest_serialization()
     test_mvc_nal_header_packing()
@@ -522,4 +682,6 @@ if __name__ == "__main__":
     test_prefix_nal_generation()
     test_inter_view_disparity_analysis()
     test_cross_platform_assets_and_scripts()
+    test_mvcc_dual_pps_and_interview_prefix()
+    test_native_x264_mvc_encode()
     print("ALL PURE PYTHON TESTS PASSED!")

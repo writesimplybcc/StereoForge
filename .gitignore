@@ -24,6 +24,7 @@ __pycache__/
 # C/C++ CMake build artifacts & portable tools
 build/
 dist/
+stereoforge_core/subprojects/
 tools/*
 !tools/download_tools.py
 *.zip

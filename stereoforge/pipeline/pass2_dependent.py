@@ -6,7 +6,7 @@ elementary MVC stream (`.mvc`) with NAL Unit Type 20 slices.
 """
 
 from pathlib import Path
-from typing import Optional, Callable
+from typing import Optional, Callable, List, Tuple, Dict, Any
 import subprocess
 import shutil
 
@@ -17,9 +17,158 @@ from stereoforge.core.mvc_syntax import (
     MVCViewInfo,
     MVCBitstreamHeader,
     MVCSubsetSPS,
+    parse_sps_params,
+    parse_slice_header_info,
 )
 from stereoforge.pipeline.ingest import MediaProfile, IngestionEngine, StereoFormat
 from stereoforge.pipeline.pass1_base import detect_best_h264_encoder, get_h264_encoder_options
+from stereoforge.pipeline.muxer import _iter_annexb_nals, _iter_access_units
+
+
+def _read_exact(stream, size: int) -> bytes:
+    """Reads exactly `size` bytes from a pipe stream, or fewer at EOF."""
+    chunks = []
+    remaining = size
+    while remaining > 0:
+        data = stream.read(remaining)
+        if not data:
+            break
+        chunks.append(data)
+        remaining -= len(data)
+    return b"".join(chunks) if len(chunks) != 1 else chunks[0]
+
+
+def _parse_fps_fraction(fps_str: Optional[str], fps_float: float) -> Tuple[int, int]:
+    """Converts fps_str (e.g. '24000/1001', '60') or float into an exact integer fraction."""
+    if fps_str:
+        s = str(fps_str).strip()
+        if "/" in s:
+            try:
+                num_s, den_s = s.split("/", 1)
+                num, den = int(num_s), int(den_s)
+                if num > 0 and den > 0:
+                    return num, den
+            except Exception:
+                pass
+    fps_val = fps_float if fps_float > 0 else 24000.0 / 1001.0
+    if abs(fps_val - 24000.0 / 1001.0) < 0.01:
+        return 24000, 1001
+    if abs(fps_val - 30000.0 / 1001.0) < 0.01:
+        return 30000, 1001
+    if abs(fps_val - 60000.0 / 1001.0) < 0.01:
+        return 60000, 1001
+    if abs(fps_val - round(fps_val)) < 0.005:
+        return int(round(fps_val)), 1
+    return int(round(fps_val * 1000)), 1000
+
+
+def _analyze_base_bitstream(base_bitstream_path: Path) -> Optional[Dict[str, Any]]:
+    """Inspects Pass 1 Base View H.264 bitstream to extract exact SPS, GOP, B-frame,
+    and per-display-frame (slice_type_hint, exact_poc, idr_pic_id) synchronization plan.
+
+    Works universally for ANY Pass 1 encoder (NVENC, QSV, AMF, VideoToolbox, libx264),
+    including poc_type=0 (step-1 or step-2 POC) and poc_type=2, with bf=0 or bf>0.
+    """
+    from stereoforge_core.python.native_bridge import SLICE_IDR, SLICE_P, SLICE_B
+
+    base_sps: Optional[bytes] = None
+    for nal in _iter_annexb_nals(base_bitstream_path):
+        if (nal[0] & 0x1F) == 7:
+            base_sps = nal
+            break
+    if base_sps is None:
+        return None
+
+    sps_info = parse_sps_params(base_sps)
+    if not sps_info:
+        return None
+
+    poc_type = sps_info.get("poc_type", 0)
+    log2_max_poc_lsb = sps_info.get("log2_max_poc_lsb", 0)
+    max_poc_lsb = (1 << log2_max_poc_lsb) if (poc_type == 0 and log2_max_poc_lsb > 0) else 0
+
+    display_plan: List[Tuple[int, Optional[int], Optional[int]]] = []
+    gop_lengths: List[int] = []
+    max_consec_b = 0
+    cur_consec_b = 0
+
+    gop_buf: List[Tuple[int, int, bool, int, Optional[int]]] = []
+    prev_poc_msb = 0
+    prev_poc_lsb = 0
+
+    def flush_gop() -> None:
+        if not gop_buf:
+            return
+        gop_lengths.append(len(gop_buf))
+        # Sort closed GOP by unwrapped POC -> exact display order
+        ordered = sorted(gop_buf, key=lambda item: (item[1], item[0]))
+        for _, poc_val, is_idr, slice_type, idr_pic_id in ordered:
+            if is_idr:
+                hint = SLICE_IDR
+            elif slice_type == 1:
+                hint = SLICE_B
+            else:
+                hint = SLICE_P
+            poc_arg = poc_val if poc_type == 0 else None
+            idr_arg = idr_pic_id if is_idr else None
+            display_plan.append((hint, poc_arg, idr_arg))
+
+    for au in _iter_access_units(base_bitstream_path):
+        base_slice = next((n for n in au if (n[0] & 0x1F) in (1, 5)), None)
+        if base_slice is None:
+            continue
+        sh = parse_slice_header_info(base_slice, sps_info)
+        if sh is None:
+            continue
+
+        is_idr = bool(sh["is_idr"])
+        slice_type = int(sh["slice_type"])
+        if slice_type == 1:
+            cur_consec_b += 1
+            if cur_consec_b > max_consec_b:
+                max_consec_b = cur_consec_b
+        else:
+            cur_consec_b = 0
+
+        if is_idr and gop_buf:
+            flush_gop()
+            gop_buf = []
+            prev_poc_msb = 0
+            prev_poc_lsb = 0
+
+        if poc_type == 0 and max_poc_lsb > 0 and sh["poc_lsb"] is not None:
+            poc_lsb = int(sh["poc_lsb"])
+            if is_idr:
+                poc_msb = 0
+                prev_poc_msb = 0
+                prev_poc_lsb = 0
+            else:
+                if poc_lsb < prev_poc_lsb and (prev_poc_lsb - poc_lsb) >= (max_poc_lsb // 2):
+                    poc_msb = prev_poc_msb + max_poc_lsb
+                elif poc_lsb > prev_poc_lsb and (poc_lsb - prev_poc_lsb) > (max_poc_lsb // 2):
+                    poc_msb = prev_poc_msb - max_poc_lsb
+                else:
+                    poc_msb = prev_poc_msb
+                if sh["nal_ref_idc"] != 0:
+                    prev_poc_msb = poc_msb
+                    prev_poc_lsb = poc_lsb
+            poc_val = poc_msb + poc_lsb
+        else:
+            poc_val = len(gop_buf) * 2
+
+        gop_buf.append((len(gop_buf), poc_val, is_idr, slice_type, sh["idr_pic_id"]))
+
+    flush_gop()
+    if not display_plan:
+        return None
+
+    max_gop = max(gop_lengths) if gop_lengths else len(display_plan)
+    return {
+        "sps": sps_info,
+        "gop_size": max(max_gop, 24),
+        "bframes": max_consec_b,
+        "display_plan": display_plan,
+    }
 
 
 class DependentViewEncoder:
@@ -54,6 +203,31 @@ class DependentViewEncoder:
         chosen_encoder = encoder_override if (encoder_override and encoder_override != "auto") else self.encoder
         input_media = right_file if (right_file and right_file.exists()) else profile.path
         _, right_filter = IngestionEngine.get_filter_chains(profile, swap_eyes=swap_eyes)
+
+        if use_native_mvc and output_dependent_mvc is not None:
+            try:
+                from stereoforge_core.python.native_bridge import NativeMVCEngine
+                if NativeMVCEngine.is_available() and NativeMVCEngine.is_x264_mvc():
+                    print(
+                        f"[StereoForge] Pass 2 Dependent View encoding with native x264-mvc "
+                        f"({NativeMVCEngine.version()}, Target: {bitrate_kbps} kbps, True Inter-View Prediction)..."
+                    )
+                    print(f"             Input: {input_media.name}")
+                    if self._encode_native_mvc(
+                        profile=profile,
+                        base_bitstream_path=base_bitstream_path,
+                        manifest=manifest,
+                        output_dependent_mvc=output_dependent_mvc,
+                        bitrate_kbps=bitrate_kbps,
+                        strict_bluray=strict_bluray,
+                        swap_eyes=swap_eyes,
+                        right_file=right_file,
+                        progress_cb=progress_cb,
+                    ):
+                        return True
+                    print("[StereoForge] ⚠️ Native x264-mvc encode failed; falling back to temporal MVC wrapper...")
+            except Exception as e:
+                print(f"[StereoForge] ⚠️ Native x264-mvc unavailable ({e}); falling back to temporal MVC wrapper...")
 
         print(f"[StereoForge] Pass 2 Dependent View encoding with {chosen_encoder} (Target: {bitrate_kbps} kbps)...")
         print(f"             Input: {input_media.name}")
@@ -104,31 +278,61 @@ class DependentViewEncoder:
         right_file: Optional[Path] = None,
         progress_cb: Optional[Callable[[int, int], None]] = None
     ) -> bool:
-        """Encodes Dependent View directly via native C stereoforge-core engine."""
+        """Encodes Dependent View via native x264-mvc (ITU-T H.264 Annex H Stereo High 128)
+        with real inter-view prediction from reconstructed Pass 1 Left Eye frames and
+        exact Base View SPS/GOP/POC/B-frame lock."""
         try:
-            from stereoforge_core.python.native_bridge import NativeMVCEngine
-            if not NativeMVCEngine.is_available():
+            from stereoforge_core.python.native_bridge import NativeMVCEngine, SLICE_IDR
+            if not (NativeMVCEngine.is_available() and NativeMVCEngine.is_x264_mvc()):
                 return False
         except Exception:
             return False
 
-        w, h = 1920, 1080
-        fps_num = int(profile.fps * 1000)
-        fps_den = 1000
-        native = NativeMVCEngine(width=w, height=h, bitrate_kbps=bitrate_kbps, fps_num=fps_num, fps_den=fps_den, strict_bluray=strict_bluray)
-        sps = native.get_subset_sps()
+        plan = _analyze_base_bitstream(base_bitstream_path)
+        if not plan:
+            print("[StereoForge] ⚠️ Failed to parse Pass 1 Base bitstream for x264-mvc sync.")
+            return False
+
+        sps_info = plan["sps"]
+        display_plan = plan["display_plan"]
+        w = int(sps_info.get("width") or 1920)
+        h = int(sps_info.get("height") or 1080)
+        fps_num, fps_den = _parse_fps_fraction(getattr(profile, "fps_str", None), profile.fps)
+
+        print(
+            f"             Syncing to Base View: {w}x{h} @ {fps_num}/{fps_den} fps, "
+            f"Level {sps_info['level_idc'] / 10:.1f}, poc_type={sps_info['poc_type']}, "
+            f"bframes={plan['bframes']}, frames={len(display_plan)}"
+        )
+
+        native = NativeMVCEngine(
+            width=w,
+            height=h,
+            bitrate_kbps=bitrate_kbps,
+            fps_num=fps_num,
+            fps_den=fps_den,
+            strict_bluray=strict_bluray,
+            gop_size=plan["gop_size"],
+            level_idc=int(sps_info["level_idc"]),
+            log2_max_frame_num=int(sps_info["log2_max_frame_num"]),
+            log2_max_poc_lsb=int(sps_info["log2_max_poc_lsb"]),
+            poc_type=int(sps_info["poc_type"]),
+            bframes=int(plan["bframes"]),
+            pps_id=1,
+            ref_frames=3,
+        )
 
         input_media = right_file if (right_file and right_file.exists()) else profile.path
         _, right_filter = IngestionEngine.get_filter_chains(profile, target_w=w, target_h=h, swap_eyes=swap_eyes)
 
-        # Pipe 1: Reconstructed Left Eye decoded from base_bitstream_path
+        # Pipe 1: Reconstructed Left Eye decoded in software from base_bitstream_path
+        # (bit-exact frame count and display order matching the Base View DPB)
         cmd_l = [
             self.ffmpeg_bin, "-y",
-            "-hwaccel", "auto",
             "-i", str(base_bitstream_path),
             "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"
         ]
-        # Pipe 2: Right Eye raw video
+        # Pipe 2: Right Eye raw YUV420p
         cmd_r = [
             self.ffmpeg_bin, "-y",
             "-hwaccel", "auto",
@@ -144,46 +348,78 @@ class DependentViewEncoder:
         proc_l = subprocess.Popen(cmd_l, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         proc_r = subprocess.Popen(cmd_r, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
-        frame_sz = w * h * 3 // 2
         luma_sz = w * h
-        total_frames = len(manifest.frames)
+        uv_sz = (w // 2) * (h // 2)
+        frame_sz = luma_sz + 2 * uv_sz
+        total_frames = len(display_plan)
+        emitted_frames = 0
 
         try:
             with open(output_dependent_mvc, "wb") as fout:
-                fout.write(sps)
                 f_idx = 0
-                while True:
-                    raw_l = proc_l.stdout.read(frame_sz)
-                    raw_r = proc_r.stdout.read(frame_sz)
+                while f_idx < total_frames:
+                    raw_l = _read_exact(proc_l.stdout, frame_sz)
+                    raw_r = _read_exact(proc_r.stdout, frame_sz)
                     if len(raw_l) < frame_sz or len(raw_r) < frame_sz:
                         break
 
-                    is_key = (f_idx % 24 == 0)
-                    if f_idx < total_frames:
-                        is_key = manifest.frames[f_idx].is_keyframe
-
-                    if is_key and f_idx > 0:
-                        fout.write(sps)
-
-                    nal20 = native.encode_dependent_frame(
+                    hint, poc_val, idr_id = display_plan[f_idx]
+                    chunk = native.encode_dependent_frame(
                         right_y=raw_r[:luma_sz],
+                        right_u=raw_r[luma_sz:luma_sz + uv_sz],
+                        right_v=raw_r[luma_sz + uv_sz:frame_sz],
                         left_y=raw_l[:luma_sz],
-                        is_keyframe=is_key,
-                        pts=f_idx * 1001,
-                        dts=f_idx * 1001
+                        left_u=raw_l[luma_sz:luma_sz + uv_sz],
+                        left_v=raw_l[luma_sz + uv_sz:frame_sz],
+                        is_keyframe=(hint == SLICE_IDR),
+                        pts=f_idx,
+                        dts=f_idx,
+                        slice_type_hint=hint,
+                        poc=poc_val,
+                        idr_pic_id=idr_id,
                     )
-                    fout.write(nal20)
+                    if chunk:
+                        fout.write(chunk)
+                        emitted_frames += 1
+
                     f_idx += 1
                     if progress_cb and total_frames > 0 and (f_idx % 10 == 0 or f_idx == total_frames):
                         progress_cb(f_idx, total_frames)
 
+                # Drain all delayed frames from lookahead / frame-threading / B-frame reorder buffer
+                while True:
+                    chunk = native.flush()
+                    if chunk is None:
+                        break
+                    if chunk:
+                        fout.write(chunk)
+                        emitted_frames += 1
+
+            if emitted_frames == 0 or not output_dependent_mvc.exists() or output_dependent_mvc.stat().st_size == 0:
+                print(f"[StereoForge] ⚠️ Native x264-mvc emitted 0 frames (fed={f_idx}/{total_frames}).")
+                return False
+
+            if emitted_frames != total_frames:
+                print(f"[StereoForge] ⚠️ Native x264-mvc frame count mismatch: emitted={emitted_frames}, base={total_frames}.")
+                return False
+
+            print(f"[StereoForge] ✅ Native x264-mvc encoded {emitted_frames} inter-view frames.")
             return True
         except Exception as e:
             print(f"[StereoForge] Native MVC encode error: {e}")
             return False
         finally:
-            proc_l.kill()
-            proc_r.kill()
+            for p in (proc_l, proc_r):
+                try:
+                    if p.stdout:
+                        p.stdout.close()
+                except Exception:
+                    pass
+                try:
+                    p.kill()
+                    p.wait(timeout=3)
+                except Exception:
+                    pass
             native.close()
 
     def _wrap_mvc_stream(

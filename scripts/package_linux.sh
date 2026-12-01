@@ -23,6 +23,7 @@ cp -R "$REPO_ROOT/stereoforge" "$STAGE_DIR/"
 find "$STAGE_DIR/stereoforge" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
 
 cp -R "$REPO_ROOT/stereoforge_core" "$STAGE_DIR/"
+rm -rf "$STAGE_DIR/stereoforge_core/subprojects" "$STAGE_DIR/stereoforge_core/build" 2>/dev/null || true
 find "$STAGE_DIR/stereoforge_core" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
 find "$STAGE_DIR/stereoforge_core" -type f \( -name "*.obj" -o -name "*.tlog" -o -name "*.pdb" -o -name "*.iobj" -o -name "*.ipdb" \) -exec rm -f {} + 2>/dev/null || true
 
