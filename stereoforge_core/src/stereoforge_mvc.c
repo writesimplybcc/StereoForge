@@ -62,7 +62,9 @@ STEREOFORGE_API stereoforge_mvc_ctx_t* stereoforge_mvc_init(const stereoforge_mv
     if (ctx->cfg.fps_num <= 0) ctx->cfg.fps_num = 24000;
     if (ctx->cfg.fps_den <= 0) ctx->cfg.fps_den = 1001;
 
-    ctx->uv_size = (size_t)((cfg->width + 1) / 2) * (size_t)((cfg->height + 1) / 2);
+    size_t coded_uv_w = (size_t)(((cfg->width + 15) / 16) * 8);
+    size_t coded_uv_h = (size_t)(((cfg->height + 15) / 16) * 8);
+    ctx->uv_size = coded_uv_w * coded_uv_h;
     ctx->neutral_uv = (uint8_t*)malloc(ctx->uv_size);
     if (!ctx->neutral_uv) {
         free(ctx);
@@ -265,8 +267,9 @@ STEREOFORGE_API int stereoforge_mvc_encode_frame(
 
         if (left_recon_frame && left_recon_frame->y_plane) {
             x264_picture_init(&pic_iv);
-            int l_sy  = (left_recon_frame->stride_y > 0) ? left_recon_frame->stride_y : ctx->cfg.width;
-            int l_suv = (left_recon_frame->stride_uv > 0) ? left_recon_frame->stride_uv : ((ctx->cfg.width + 1) / 2);
+            int default_l_w = left_recon_frame->b_uncropped_mod16 ? (((ctx->cfg.width + 15) / 16) * 16) : ctx->cfg.width;
+            int l_sy  = (left_recon_frame->stride_y > 0) ? left_recon_frame->stride_y : default_l_w;
+            int l_suv = (left_recon_frame->stride_uv > 0) ? left_recon_frame->stride_uv : ((default_l_w + 1) / 2);
             pic_iv.img.i_csp = X264_CSP_I420;
             pic_iv.img.i_plane = 3;
             pic_iv.img.i_stride[0] = l_sy;
@@ -275,6 +278,7 @@ STEREOFORGE_API int stereoforge_mvc_encode_frame(
             pic_iv.img.plane[0] = (uint8_t*)left_recon_frame->y_plane;
             pic_iv.img.plane[1] = left_recon_frame->u_plane ? (uint8_t*)left_recon_frame->u_plane : ctx->neutral_uv;
             pic_iv.img.plane[2] = left_recon_frame->v_plane ? (uint8_t*)left_recon_frame->v_plane : ctx->neutral_uv;
+            pic_iv.b_mvc_uncropped_ref = left_recon_frame->b_uncropped_mod16 ? 1 : 0;
             pic_in.p_interview_ref = &pic_iv;
         }
 

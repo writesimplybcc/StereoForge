@@ -148,6 +148,7 @@ class _FrameStruct(ctypes.Structure):
         ("poc", ctypes.c_int),
         ("idr_pic_id", ctypes.c_int),
         ("b_idr_pic_id_override", ctypes.c_int),
+        ("b_uncropped_mod16", ctypes.c_int),
     ]
 
 
@@ -331,6 +332,7 @@ class NativeMVCEngine:
         slice_type_hint: int = SLICE_AUTO,
         poc: Optional[int] = None,
         idr_pic_id: Optional[int] = None,
+        left_uncropped_mod16: bool = False,
     ) -> bytes:
         """Encodes one Right Eye YUV420p frame using reconstructed Left Eye as inter-view reference.
 
@@ -354,16 +356,18 @@ class NativeMVCEngine:
             poc=int(poc) if poc is not None else 0,
             idr_pic_id=int(idr_pic_id) if idr_pic_id is not None else 0,
             b_idr_pic_id_override=1 if idr_pic_id is not None else 0,
+            b_uncropped_mod16=0,
         )
 
         left_f_ptr = None
         if left_y is not None:
+            left_w = (((self.cfg.width + 15) // 16) * 16) if left_uncropped_mod16 else self.cfg.width
             left_f = _FrameStruct(
                 y_plane=_bytes_ptr(left_y),
                 u_plane=_bytes_ptr(left_u),
                 v_plane=_bytes_ptr(left_v),
-                stride_y=self.cfg.width,
-                stride_uv=self.cfg.width // 2,
+                stride_y=left_w,
+                stride_uv=left_w // 2,
                 pts=pts,
                 dts=dts,
                 is_keyframe=1 if is_keyframe else 0,
@@ -372,6 +376,7 @@ class NativeMVCEngine:
                 poc=0,
                 idr_pic_id=0,
                 b_idr_pic_id_override=0,
+                b_uncropped_mod16=1 if left_uncropped_mod16 else 0,
             )
             left_f_ptr = ctypes.byref(left_f)
 

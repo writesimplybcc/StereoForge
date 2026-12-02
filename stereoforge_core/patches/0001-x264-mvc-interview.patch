@@ -1,8 +1,8 @@
 diff --git a/common/base.c b/common/base.c
-index 3427727..b92f6b0 100644
+index 3427727..9491522 100644
 --- a/common/base.c
 +++ b/common/base.c
-@@ -269,6 +269,10 @@ REALIGN_STACK void x264_picture_init( x264_picture_t *pic )
+@@ -269,6 +269,11 @@ REALIGN_STACK void x264_picture_init( x264_picture_t *pic )
      pic->i_type = X264_TYPE_AUTO;
      pic->i_qpplus1 = X264_QP_AUTO;
      pic->i_pic_struct = PIC_STRUCT_AUTO;
@@ -10,10 +10,11 @@ index 3427727..b92f6b0 100644
 +    pic->b_mvc_poc_override = 0;
 +    pic->i_mvc_poc = 0;
 +    pic->i_mvc_idr_pic_id = -1;
++    pic->b_mvc_uncropped_ref = 0;
  }
  
  /****************************************************************************
-@@ -484,6 +488,14 @@ REALIGN_STACK void x264_param_default( x264_param_t *param )
+@@ -484,6 +489,14 @@ REALIGN_STACK void x264_param_default( x264_param_t *param )
      param->psz_clbin_file = NULL;
      param->i_avcintra_class = 0;
      param->i_avcintra_flavor = X264_AVCINTRA_FLAVOR_PANASONIC;
@@ -71,7 +72,7 @@ index a22e224..6275b00 100644
      int64_t         i_disp_fields;  /* Number of displayed fields (both coded and implied via pic_struct) */
      int             i_disp_fields_last_frame;
 diff --git a/common/frame.c b/common/frame.c
-index 7f19e1b..64e874d 100644
+index 7f19e1b..88b08c9 100644
 --- a/common/frame.c
 +++ b/common/frame.c
 @@ -315,6 +315,11 @@ void x264_frame_delete( x264_frame_t *frame )
@@ -86,6 +87,17 @@ index 7f19e1b..64e874d 100644
          x264_free( frame->base );
  
          if( frame->param && frame->param->param_free )
+@@ -341,8 +346,8 @@ void x264_frame_delete( x264_frame_t *frame )
+ 
+ static int get_plane_ptr( x264_t *h, x264_picture_t *src, uint8_t **pix, int *stride, int plane, int xshift, int yshift )
+ {
+-    int width = h->param.i_width >> xshift;
+-    int height = h->param.i_height >> yshift;
++    int width  = (src->b_mvc_uncropped_ref ? (16 * h->mb.i_mb_width)  : h->param.i_width)  >> xshift;
++    int height = (src->b_mvc_uncropped_ref ? (16 * h->mb.i_mb_height) : h->param.i_height) >> yshift;
+     *pix = src->img.plane[plane];
+     *stride = src->img.i_stride[plane];
+     if( src->img.i_csp & X264_CSP_VFLIP )
 @@ -404,6 +409,9 @@ int x264_frame_copy_picture( x264_t *h, x264_frame_t *dst, x264_picture_t *src )
      dst->i_pic_struct = src->i_pic_struct;
      dst->extra_sei  = src->extra_sei;
@@ -96,14 +108,50 @@ index 7f19e1b..64e874d 100644
      dst->mb_info    = h->param.analyse.b_mb_info ? src->prop.mb_info : NULL;
      dst->mb_info_free = h->param.analyse.b_mb_info ? src->prop.mb_info_free : NULL;
  
-@@ -665,6 +673,28 @@ void x264_frame_expand_border_mod16( x264_t *h, x264_frame_t *frame )
+@@ -442,20 +450,22 @@ int x264_frame_copy_picture( x264_t *h, x264_frame_t *dst, x264_picture_t *src )
+     else
+     {
+         int v_shift = CHROMA_V_SHIFT;
++        int copy_w = src->b_mvc_uncropped_ref ? (16 * h->mb.i_mb_width)  : h->param.i_width;
++        int copy_h = src->b_mvc_uncropped_ref ? (16 * h->mb.i_mb_height) : h->param.i_height;
+         get_plane_ptr( h, src, &pix[0], &stride[0], 0, 0, 0 );
+         h->mc.plane_copy( dst->plane[0], dst->i_stride[0], (pixel*)pix[0],
+-                          stride[0]/SIZEOF_PIXEL, h->param.i_width, h->param.i_height );
++                          stride[0]/SIZEOF_PIXEL, copy_w, copy_h );
+         if( i_csp == X264_CSP_NV12 || i_csp == X264_CSP_NV16 )
+         {
+             get_plane_ptr( h, src, &pix[1], &stride[1], 1, 0, v_shift );
+             h->mc.plane_copy( dst->plane[1], dst->i_stride[1], (pixel*)pix[1],
+-                              stride[1]/SIZEOF_PIXEL, h->param.i_width, h->param.i_height>>v_shift );
++                              stride[1]/SIZEOF_PIXEL, copy_w, copy_h>>v_shift );
+         }
+         else if( i_csp == X264_CSP_NV21 )
+         {
+             get_plane_ptr( h, src, &pix[1], &stride[1], 1, 0, v_shift );
+             h->mc.plane_copy_swap( dst->plane[1], dst->i_stride[1], (pixel*)pix[1],
+-                                   stride[1]/SIZEOF_PIXEL, h->param.i_width>>1, h->param.i_height>>v_shift );
++                                   stride[1]/SIZEOF_PIXEL, copy_w>>1, copy_h>>v_shift );
+         }
+         else if( i_csp == X264_CSP_I420 || i_csp == X264_CSP_I422 || i_csp == X264_CSP_YV12 || i_csp == X264_CSP_YV16 )
+         {
+@@ -465,7 +475,7 @@ int x264_frame_copy_picture( x264_t *h, x264_frame_t *dst, x264_picture_t *src )
+             h->mc.plane_copy_interleave( dst->plane[1], dst->i_stride[1],
+                                          (pixel*)pix[1], stride[1]/SIZEOF_PIXEL,
+                                          (pixel*)pix[2], stride[2]/SIZEOF_PIXEL,
+-                                         h->param.i_width>>1, h->param.i_height>>v_shift );
++                                         copy_w>>1, copy_h>>v_shift );
+         }
+         else if( i_csp == X264_CSP_I444 || i_csp == X264_CSP_YV24 )
+         {
+@@ -665,6 +675,29 @@ void x264_frame_expand_border_mod16( x264_t *h, x264_frame_t *frame )
      }
  }
  
-+void x264_frame_prepare_interview_ref( x264_t *h, x264_frame_t *frame )
++void x264_frame_prepare_interview_ref( x264_t *h, x264_frame_t *frame, int b_uncropped )
 +{
-+    if( h->param.i_width != 16 * h->mb.i_mb_width ||
-+        h->param.i_height != 16 * h->mb.i_mb_height )
++    if( !b_uncropped &&
++        (h->param.i_width != 16 * h->mb.i_mb_width ||
++         h->param.i_height != 16 * h->mb.i_mb_height) )
 +        x264_frame_expand_border_mod16( h, frame );
 +
 +    for( int i = 0; i < frame->i_plane; i++ )
@@ -125,7 +173,7 @@ index 7f19e1b..64e874d 100644
  void x264_expand_border_mbpair( x264_t *h, int mb_x, int mb_y )
  {
      for( int i = 0; i < h->fenc->i_plane; i++ )
-@@ -774,7 +804,15 @@ void x264_frame_push_unused( x264_t *h, x264_frame_t *frame )
+@@ -774,7 +807,15 @@ void x264_frame_push_unused( x264_t *h, x264_frame_t *frame )
      assert( frame->i_reference_count > 0 );
      frame->i_reference_count--;
      if( frame->i_reference_count == 0 )
@@ -141,7 +189,7 @@ index 7f19e1b..64e874d 100644
  }
  
  x264_frame_t *x264_frame_pop_unused( x264_t *h, int b_fdec )
-@@ -792,6 +830,11 @@ x264_frame_t *x264_frame_pop_unused( x264_t *h, int b_fdec )
+@@ -792,6 +833,11 @@ x264_frame_t *x264_frame_pop_unused( x264_t *h, int b_fdec )
      frame->b_scenecut = 1;
      frame->b_keyframe = 0;
      frame->b_corrupt = 0;
@@ -154,7 +202,7 @@ index 7f19e1b..64e874d 100644
  
      memset( frame->weight, 0, sizeof(frame->weight) );
 diff --git a/common/frame.h b/common/frame.h
-index c66bcc5..c274935 100644
+index c66bcc5..4469858 100644
 --- a/common/frame.h
 +++ b/common/frame.h
 @@ -177,6 +177,13 @@ typedef struct x264_frame
@@ -176,7 +224,7 @@ index c66bcc5..c274935 100644
  #define x264_frame_expand_border_mod16 x264_template(frame_expand_border_mod16)
  void          x264_frame_expand_border_mod16( x264_t *h, x264_frame_t *frame );
 +#define x264_frame_prepare_interview_ref x264_template(frame_prepare_interview_ref)
-+void          x264_frame_prepare_interview_ref( x264_t *h, x264_frame_t *frame );
++void          x264_frame_prepare_interview_ref( x264_t *h, x264_frame_t *frame, int b_uncropped );
  #define x264_expand_border_mbpair x264_template(expand_border_mbpair)
  void          x264_expand_border_mbpair( x264_t *h, int mb_x, int mb_y );
  
@@ -230,7 +278,7 @@ index ecd92c0..6754084 100644
              int16_t (*lowres_mv)[2] = h->fenc->lowres_mvs[i_list][idx];
              if( lowres_mv[0][0] != 0x7fff )
 diff --git a/encoder/encoder.c b/encoder/encoder.c
-index 20e620a..bb55945 100644
+index 20e620a..24aee4f 100644
 --- a/encoder/encoder.c
 +++ b/encoder/encoder.c
 @@ -176,19 +176,58 @@ static void slice_header_init( x264_t *h, x264_slice_header_t *sh,
@@ -490,7 +538,7 @@ index 20e620a..bb55945 100644
 +                memset( f_iv->f_row_qscale, 0, (f_iv->i_lines[0]/16) * sizeof(float) );
 +            if( f_iv->i_row_bits )
 +                memset( f_iv->i_row_bits, 0, (f_iv->i_lines[0]/16) * sizeof(int) );
-+            x264_frame_prepare_interview_ref( h, f_iv );
++            x264_frame_prepare_interview_ref( h, f_iv, pic_in->p_interview_ref->b_mvc_uncropped_ref );
 +            fenc->f_interview_ref = f_iv;
 +        }
 +
@@ -761,7 +809,7 @@ index 160d979..127b249 100644
      /* We don't need to assign p0/p1 since we are not performing any real analysis here. */
      x264_frame_t **frames = &h->fenc - b;
 diff --git a/x264.h b/x264.h
-index b3223cd..e4ca713 100644
+index b3223cd..933e2ff 100644
 --- a/x264.h
 +++ b/x264.h
 @@ -96,6 +96,9 @@ enum nal_unit_type_e
@@ -799,7 +847,7 @@ index b3223cd..e4ca713 100644
  } x264_param_t;
  
  X264_API void x264_nal_encode( x264_t *h, uint8_t *dst, x264_nal_t *nal );
-@@ -906,6 +920,12 @@ typedef struct x264_picture_t
+@@ -906,6 +920,13 @@ typedef struct x264_picture_t
      x264_sei_t extra_sei;
      /* private user data. copied from input to output frames. */
      void *opaque;
@@ -809,6 +857,7 @@ index b3223cd..e4ca713 100644
 +    int b_mvc_poc_override;       /* 1 = use i_mvc_poc as exact TopFieldOrderCnt */
 +    int i_mvc_poc;                /* Exact unwrapped POC matching Base View */
 +    int i_mvc_idr_pic_id;         /* Optional exact idr_pic_id (-1 = auto) */
++    int b_mvc_uncropped_ref;      /* 1 = planes contain full mod16 coded dimensions */
  } x264_picture_t;
  
  /* x264_picture_init:

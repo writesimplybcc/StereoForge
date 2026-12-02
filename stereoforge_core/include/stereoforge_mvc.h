@@ -91,6 +91,7 @@ typedef struct {
     int poc;               /**< Exact unwrapped TopFieldOrderCnt matching Base View */
     int idr_pic_id;        /**< Optional exact idr_pic_id (0 = auto unless b_idr_pic_id_override=1) */
     int b_idr_pic_id_override; /**< 1 = use exact idr_pic_id above */
+    int b_uncropped_mod16; /**< 1 = planes contain full uncropped mod16 coded dimensions (e.g. 1920x1088) */
 } stereoforge_frame_t;
 
 /** Output packet container */

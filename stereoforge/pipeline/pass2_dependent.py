@@ -394,13 +394,21 @@ class DependentViewEncoder:
         input_media = right_file if (right_file and right_file.exists()) else profile.path
         _, right_filter = IngestionEngine.get_filter_chains(profile, target_w=w, target_h=h, swap_eyes=swap_eyes)
 
-        # Pipe 1: Reconstructed Left Eye decoded in software from base_bitstream_path
-        # (bit-exact frame count and display order matching the Base View DPB)
-        cmd_l = [
-            self.ffmpeg_bin, "-y",
+        # Pipe 1: Reconstructed Left Eye decoded in software from base_bitstream_path.
+        # For non-mod16 resolutions (e.g. 1920x1080 -> 1920x1088 coded macroblocks), decode
+        # uncropped (-apply_cropping 0) so x264-mvc sees Pass 1's exact hidden DPB rows
+        # (e.g. NVENC's Y=0 rows 1080-1087) instead of synthetic edge replication, preventing
+        # encoder-decoder reference drift ("black teeth") along the bottom edge during vertical pans.
+        coded_w = ((w + 15) // 16) * 16
+        coded_h = ((h + 15) // 16) * 16
+        use_uncropped_left = (coded_w != w) or (coded_h != h)
+        cmd_l = [self.ffmpeg_bin, "-y"]
+        if use_uncropped_left:
+            cmd_l.extend(["-apply_cropping", "0"])
+        cmd_l.extend([
             "-i", str(base_bitstream_path),
             "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"
-        ]
+        ])
         # Pipe 2: Right Eye raw YUV420p
         cmd_r = [
             self.ffmpeg_bin, "-y",
@@ -420,6 +428,11 @@ class DependentViewEncoder:
         luma_sz = w * h
         uv_sz = (w // 2) * (h // 2)
         frame_sz = luma_sz + 2 * uv_sz
+        left_w = coded_w if use_uncropped_left else w
+        left_h = coded_h if use_uncropped_left else h
+        left_luma_sz = left_w * left_h
+        left_uv_sz = (left_w // 2) * (left_h // 2)
+        left_frame_sz = left_luma_sz + 2 * left_uv_sz
         total_frames = len(display_plan)
         emitted_frames = 0
         enc_start = time.monotonic()
@@ -435,9 +448,9 @@ class DependentViewEncoder:
             with open(output_dependent_mvc, "wb") as fout:
                 f_idx = 0
                 while f_idx < total_frames:
-                    raw_l = _read_exact(proc_l.stdout, frame_sz)
+                    raw_l = _read_exact(proc_l.stdout, left_frame_sz)
                     raw_r = _read_exact(proc_r.stdout, frame_sz)
-                    if len(raw_l) < frame_sz or len(raw_r) < frame_sz:
+                    if len(raw_l) < left_frame_sz or len(raw_r) < frame_sz:
                         break
 
                     hint, poc_val, idr_id = display_plan[f_idx]
@@ -445,15 +458,16 @@ class DependentViewEncoder:
                         right_y=raw_r[:luma_sz],
                         right_u=raw_r[luma_sz:luma_sz + uv_sz],
                         right_v=raw_r[luma_sz + uv_sz:frame_sz],
-                        left_y=raw_l[:luma_sz],
-                        left_u=raw_l[luma_sz:luma_sz + uv_sz],
-                        left_v=raw_l[luma_sz + uv_sz:frame_sz],
+                        left_y=raw_l[:left_luma_sz],
+                        left_u=raw_l[left_luma_sz:left_luma_sz + left_uv_sz],
+                        left_v=raw_l[left_luma_sz + left_uv_sz:left_frame_sz],
                         is_keyframe=(hint == SLICE_IDR),
                         pts=f_idx,
                         dts=f_idx,
                         slice_type_hint=hint,
                         poc=poc_val,
                         idr_pic_id=idr_id,
+                        left_uncropped_mod16=use_uncropped_left,
                     )
                     if chunk:
                         fout.write(chunk)
