@@ -44,7 +44,7 @@ def detect_best_h264_encoder(ffmpeg_bin: str = "ffmpeg") -> str:
             [ffmpeg_bin, "-encoders"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             check=True
         )
         out = res.stdout
@@ -76,7 +76,7 @@ def get_available_h264_encoders(ffmpeg_bin: str = "ffmpeg") -> list[tuple[str, s
     """Returns list of (encoder_name, display_label) for all verified working encoders on this system."""
     available = []
     try:
-        res = subprocess.run([ffmpeg_bin, "-encoders"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
+        res = subprocess.run([ffmpeg_bin, "-encoders"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", check=True)
         out = res.stdout
     except Exception:
         return [("libx264", "💻 CPU Software (libx264 AVX2/NEON)")]
@@ -227,7 +227,7 @@ class BaseViewEncoder:
         ])
 
         print(f"[StereoForge] Pass 1 Base View encoding with {chosen_encoder}...")
-        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
         _, stderr_data = process.communicate()
 
         if process.returncode != 0:
@@ -254,7 +254,7 @@ class BaseViewEncoder:
         ]
 
         try:
-            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
+            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", check=True)
             data = json.loads(res.stdout)
             packets = data.get("packets", [])
         except Exception:

@@ -77,7 +77,7 @@ def detect_optical_drives() -> List[OpticalDrive]:
                 "powershell", "-NoProfile", "-Command",
                 "Get-CimInstance Win32_CDROMDrive | Select-Object -Property Drive, Caption, MediaLoaded | ConvertTo-Json"
             ]
-            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=5)
+            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", timeout=5)
             import json
             raw = res.stdout.strip()
             if raw:
@@ -102,7 +102,7 @@ def detect_optical_drives() -> List[OpticalDrive]:
                     "powershell", "-NoProfile", "-Command",
                     "[System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'CDRom' } | Select-Object -ExpandProperty Name"
                 ]
-                res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=5)
+                res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", timeout=5)
                 for line in res.stdout.splitlines():
                     d = line.strip().rstrip("\\")
                     if d:
@@ -114,7 +114,7 @@ def detect_optical_drives() -> List[OpticalDrive]:
         try:
             res = subprocess.run(
                 ["lsblk", "-d", "-o", "NAME,TYPE,MODEL", "-J"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=4
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", timeout=4
             )
             import json
             data = json.loads(res.stdout)
@@ -130,7 +130,7 @@ def detect_optical_drives() -> List[OpticalDrive]:
         try:
             res = subprocess.run(
                 ["drutil", "list"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=4
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", timeout=4
             )
             for line in res.stdout.splitlines():
                 if "/dev/" in line:
@@ -258,7 +258,7 @@ class BurnerEngine:
             ]
             log(f"Executing: {' '.join(cmd)}")
             try:
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
                 proc.wait()
                 if proc.returncode == 0:
                     log("Burn completed successfully!")
@@ -295,7 +295,7 @@ class BurnerEngine:
                 cmd.extend(["-speed", write_speed.replace("x", "")])
             log(f"Executing growisofs: {' '.join(cmd)}")
             try:
-                res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
                 if res.returncode == 0:
                     log("growisofs completed successfully!")
                     return True

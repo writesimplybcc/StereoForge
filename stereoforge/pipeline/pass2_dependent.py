@@ -290,7 +290,7 @@ class DependentViewEncoder:
         ])
 
         try:
-            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
+            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", check=True)
         except subprocess.CalledProcessError as e:
             print(f"[StereoForge] Pass 2 failed: {e.stderr}")
             return False

@@ -30,7 +30,7 @@ def get_mkvmerge_audio_track_ids(mkvmerge_bin: str, media_path: Path) -> List[in
     try:
         res = subprocess.run(
             [mkvmerge_bin, "-J", str(media_path)],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=True
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", check=True
         )
         data = json.loads(res.stdout)
         return [t["id"] for t in data.get("tracks", []) if t.get("type") == "audio"]
@@ -991,7 +991,7 @@ class MuxerEngine:
                     "-o", str(output_file)
                 ]
 
-            res = subprocess.run(sub_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            res = subprocess.run(sub_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
             returncode = getattr(res, "returncode", 0)
             if returncode == 0:
                 stdout_str = str(getattr(res, "stdout", "") or "").strip()
@@ -1055,7 +1055,7 @@ class MuxerEngine:
 
             cmd.append(str(output_mkv_path))
             try:
-                res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
+                res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", check=True)
                 return True
             except subprocess.CalledProcessError as e:
                 print(f"[StereoForge] FFmpeg MKV muxing failed: {e.stderr}")
@@ -1124,7 +1124,7 @@ class MuxerEngine:
             cmd.extend(["--generate-chapters", f"interval:{chapter_interval_minutes}m"])
 
         try:
-            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
             if temp_chap_file and temp_chap_file.exists():
                 temp_chap_file.unlink()
             if res.returncode not in (0, 1):
@@ -1227,7 +1227,7 @@ class MuxerEngine:
             cmd.extend(["--generate-chapters", f"interval:{chapter_interval_minutes}m"])
 
         try:
-            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
             if temp_chap_file and temp_chap_file.exists():
                 temp_chap_file.unlink()
             if temp_video_mkv.exists():
@@ -1473,7 +1473,7 @@ class MuxerEngine:
         cmd = [self.tsmuxer_bin, str(meta_file), target_flag]
 
         try:
-            subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
+            subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", check=True)
             return True
         except subprocess.CalledProcessError as e:
             print(f"[StereoForge] tsMuxeR failed: {e.stderr}")

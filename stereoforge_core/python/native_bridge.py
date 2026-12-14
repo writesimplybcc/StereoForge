@@ -97,7 +97,7 @@ def _attempt_auto_build() -> Optional[ctypes.CDLL]:
         return None
 
     try:
-        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15)
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", timeout=15)
         if res.returncode == 0 and out_lib.exists():
             return ctypes.CDLL(str(out_lib))
     except Exception:

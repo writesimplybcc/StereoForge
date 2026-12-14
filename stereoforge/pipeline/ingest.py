@@ -82,7 +82,7 @@ class IngestionEngine:
             str(filepath)
         ]
         try:
-            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
+            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", check=True)
             data = json.loads(res.stdout)
         except Exception:
             # Fallback default profile if ffprobe is not in path directly

@@ -60,7 +60,7 @@ def extract_chapters(media_path: Path) -> List[Chapter]:
     ]
 
     try:
-        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", check=True)
         data = json.loads(res.stdout)
         raw_chapters = data.get("chapters", [])
         chapters: List[Chapter] = []
