@@ -39,6 +39,7 @@ class EncodeJob:
     selected_audio_track: Optional[int] = None  # None = all tracks, int = specific track index
     custom_audio_streams: Optional[List[Dict[str, Any]]] = None  # Reordered / filtered audio tracks
     hardware_encoder: Optional[str] = None  # "h264_nvenc", "h264_qsv", "h264_amf", "h264_videotoolbox", "libx264"
+    temp_dir: Optional[Path] = None  # Optional user-selected parent folder for temporary work files
 
 
 @dataclass
@@ -123,12 +124,14 @@ class StereoForgePipeline:
         base_kbps = int(total_kbps * job.split_ratio_base)
         dep_kbps = total_kbps - base_kbps
 
-        # Work in a clean temp directory on the output drive (avoids filling C:\Temp on long/high-bitrate encodes)
+        # Work in a clean temp directory: user-configured folder > output file's drive > system %TEMP%
+        temp_parent = Path(job.temp_dir) if job.temp_dir else job.output_file.parent
         try:
-            job.output_file.parent.mkdir(parents=True, exist_ok=True)
-            temp_dir = Path(tempfile.mkdtemp(prefix=".stereoforge_work_", dir=str(job.output_file.parent)))
+            temp_parent.mkdir(parents=True, exist_ok=True)
+            temp_dir = Path(tempfile.mkdtemp(prefix=".stereoforge_work_", dir=str(temp_parent)))
         except OSError:
             temp_dir = Path(tempfile.mkdtemp(prefix="stereoforge_work_"))
+        report(f"🗂️ Temp workspace: {temp_dir.parent}", 0.075)
         base_264 = temp_dir / "base_left.264"
         manifest_json = temp_dir / "frame_manifest.json"
         dep_264 = temp_dir / "dependent_right.264"
@@ -240,7 +243,8 @@ class StereoForgePipeline:
                         fps=profile.fps_str or str(round(profile.fps, 3)),
                         chapter_interval_minutes=job.chapter_interval_minutes,
                         selected_audio_track=job.selected_audio_track,
-                        custom_audio_streams=job.custom_audio_streams
+                        custom_audio_streams=job.custom_audio_streams,
+                        work_dir=temp_dir,
                     )
                 else:
                     report("Muxing: Packaging 3D stereoscopic Matroska (.mkv) with mkvmerge...", 0.85)
@@ -253,7 +257,7 @@ class StereoForgePipeline:
                         fps=str(round(profile.fps, 3)),
                         chapter_interval_minutes=job.chapter_interval_minutes,
                         selected_audio_track=job.selected_audio_track,
-                        custom_audio_streams=job.custom_audio_streams
+                        custom_audio_streams=job.custom_audio_streams,
                     )
 
             elapsed = time.time() - start_time

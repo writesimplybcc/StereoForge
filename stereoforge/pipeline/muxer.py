@@ -1149,11 +1149,13 @@ class MuxerEngine:
         chapters: Optional[List[Chapter]] = None,
         chapter_interval_minutes: Optional[int] = None,
         selected_audio_track: Optional[int] = None,
-        custom_audio_streams: Optional[List[Dict[str, Any]]] = None
+        custom_audio_streams: Optional[List[Dict[str, Any]]] = None,
+        work_dir: Optional[Path] = None,
     ) -> bool:
         """Packs Base View + Dependent MVC into a single-track 3D MVC Matroska container with mvcC headers."""
         fps_str = str(fps) if fps else "24000/1001"
-        temp_video_mkv = output_mkv_path.parent / f"temp_{output_mkv_path.stem}_mvc_video.mkv"
+        base_tmp_dir = work_dir if (work_dir and work_dir.exists()) else output_mkv_path.parent
+        temp_video_mkv = base_tmp_dir / f"temp_{output_mkv_path.stem}_mvc_video.mkv"
         subset_sps_bytes: Optional[bytes] = None
 
         try:

@@ -663,6 +663,42 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
 
         root_layout.addLayout(engine_bar)
 
+        # Global Temp Workspace Selector (persisted via QSettings, applies to Single & Batch)
+        temp_bar = QHBoxLayout()
+        temp_bar.setSpacing(8)
+        temp_lbl = QLabel("🗂️ Temp Folder:")
+        temp_lbl.setFont(QFont("Segoe UI", 9, QFont.Bold))
+        temp_lbl.setToolTip(
+            "Directory where temporary Pass 1 / Pass 2 / muxing files are written during encoding. "
+            "Leave blank to automatically use the output file's drive."
+        )
+        self.temp_dir_edit = QLineEdit()
+        self.temp_dir_edit.setPlaceholderText("Auto (alongside output file — avoids filling C:\\Temp)")
+        saved_temp = str(self.settings.value("temp_dir", "") or "").strip()
+        if saved_temp:
+            self.temp_dir_edit.setText(saved_temp)
+        self.temp_dir_edit.textChanged.connect(self.on_temp_dir_changed)
+
+        temp_browse_btn = QPushButton("Browse...")
+        temp_browse_btn.setFixedWidth(82)
+        temp_browse_btn.clicked.connect(self.browse_temp_dir)
+
+        temp_clear_btn = QPushButton("Auto")
+        temp_clear_btn.setFixedWidth(56)
+        temp_clear_btn.setToolTip("Clear custom temp folder and automatically use the output file's drive.")
+        temp_clear_btn.clicked.connect(lambda: self.temp_dir_edit.clear())
+
+        self.temp_space_lbl = QLabel("")
+        self.temp_space_lbl.setStyleSheet("font-size: 11px; font-weight: bold; padding: 2px 6px;")
+
+        temp_bar.addWidget(temp_lbl)
+        temp_bar.addWidget(self.temp_dir_edit, stretch=1)
+        temp_bar.addWidget(temp_browse_btn)
+        temp_bar.addWidget(temp_clear_btn)
+        temp_bar.addWidget(self.temp_space_lbl)
+        root_layout.addLayout(temp_bar)
+        self.update_temp_dir_space_label()
+
         # Main Splitter (Left Column ~50%, Right Column ~50%)
         splitter = QSplitter(Qt.Horizontal)
         splitter.setChildrenCollapsible(False)
@@ -1786,6 +1822,10 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
             self.batch_status_lbl.setText("⚠️ Please add video files to the batch queue first.")
             return
 
+        configured_temp = self.get_configured_temp_dir()
+        for job in self.batch_jobs:
+            job.temp_dir = configured_temp
+
         self.batch_start_btn.setEnabled(False)
         self.batch_stop_btn.setEnabled(True)
         self.batch_progress_bar.setValue(0)
@@ -2448,6 +2488,50 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
         if path:
             self.output_path_edit.setText(path)
 
+    def get_configured_temp_dir(self) -> Optional[Path]:
+        """Returns the user-selected temp working folder, or None for Auto (beside output file)."""
+        if not hasattr(self, "temp_dir_edit"):
+            return None
+        val = self.temp_dir_edit.text().strip()
+        return Path(val) if val else None
+
+    def browse_temp_dir(self):
+        start_dir = self.temp_dir_edit.text().strip() or (
+            str(Path(self.output_path_edit.text()).parent) if self.output_path_edit.text().strip() else ""
+        )
+        folder = QFileDialog.getExistingDirectory(self, "Select Temporary Working Folder", start_dir)
+        if folder:
+            self.temp_dir_edit.setText(folder)
+
+    def on_temp_dir_changed(self, text: str):
+        val = text.strip()
+        self.settings.setValue("temp_dir", val)
+        self.update_temp_dir_space_label()
+
+    def update_temp_dir_space_label(self):
+        if not hasattr(self, "temp_space_lbl"):
+            return
+        val = self.temp_dir_edit.text().strip()
+        if not val:
+            self.temp_space_lbl.setText("Auto (Output Drive)")
+            self.temp_space_lbl.setStyleSheet("font-size: 11px; color: #64748B; padding: 2px 6px;")
+            return
+        import shutil
+        probe_path = Path(val)
+        while not probe_path.exists() and probe_path.parent != probe_path:
+            probe_path = probe_path.parent
+        try:
+            free_gb = shutil.disk_usage(str(probe_path)).free / (1024 ** 3)
+            if free_gb < 25.0:
+                self.temp_space_lbl.setText(f"⚠️ {free_gb:.1f} GB free")
+                self.temp_space_lbl.setStyleSheet("font-size: 11px; font-weight: bold; color: #DC2626; padding: 2px 6px;")
+            else:
+                self.temp_space_lbl.setText(f"✅ {free_gb:,.1f} GB free")
+                self.temp_space_lbl.setStyleSheet("font-size: 11px; font-weight: bold; color: #16A34A; padding: 2px 6px;")
+        except Exception:
+            self.temp_space_lbl.setText("⚠️ Invalid path")
+            self.temp_space_lbl.setStyleSheet("font-size: 11px; font-weight: bold; color: #D97706; padding: 2px 6px;")
+
     def on_preset_changed(self, index: int):
         if index == 0:  # VR
             self.bitrate_slider.setValue(20)
@@ -2531,7 +2615,8 @@ class StereoForgeWindow(QMainWindow if HAS_PYSIDE6 else object):
             lossless_audio_format=selected_lossless,
             selected_audio_track=selected_track,
             custom_audio_streams=self.current_audio_streams if self.current_audio_streams else None,
-            hardware_encoder=self.hw_encoder_combo.currentData()
+            hardware_encoder=self.hw_encoder_combo.currentData(),
+            temp_dir=self.get_configured_temp_dir(),
         )
 
         self.start_btn.setEnabled(False)
