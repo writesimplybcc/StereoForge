@@ -123,8 +123,12 @@ class StereoForgePipeline:
         base_kbps = int(total_kbps * job.split_ratio_base)
         dep_kbps = total_kbps - base_kbps
 
-        # Work in a clean temp directory
-        temp_dir = Path(tempfile.mkdtemp(prefix="stereoforge_work_"))
+        # Work in a clean temp directory on the output drive (avoids filling C:\Temp on long/high-bitrate encodes)
+        try:
+            job.output_file.parent.mkdir(parents=True, exist_ok=True)
+            temp_dir = Path(tempfile.mkdtemp(prefix=".stereoforge_work_", dir=str(job.output_file.parent)))
+        except OSError:
+            temp_dir = Path(tempfile.mkdtemp(prefix="stereoforge_work_"))
         base_264 = temp_dir / "base_left.264"
         manifest_json = temp_dir / "frame_manifest.json"
         dep_264 = temp_dir / "dependent_right.264"
